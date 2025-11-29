@@ -25,6 +25,7 @@ describe("laundry categories routes", () => {
 
   const validCategory = {
     name: "Shirts",
+    unit: "piece",
     unitPrice: 500,
   };
 
@@ -46,6 +47,7 @@ describe("laundry categories routes", () => {
       if (response.status === 200) {
         const json = await response.json();
         expect(json.name).toBe(validCategory.name);
+        expect(json.unit).toBe(validCategory.unit);
         expect(json.unitPrice).toBe(validCategory.unitPrice);
       }
     });
@@ -108,6 +110,7 @@ describe("laundry categories routes", () => {
       if (response.status === 200) {
         const json = await response.json();
         expect(json.name).toBe(validCategory.name);
+        expect(json.unit).toBe(validCategory.unit);
         expect(json.unitPrice).toBe(validCategory.unitPrice);
       }
     });
