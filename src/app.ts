@@ -13,6 +13,8 @@ const app = createApp();
 
 configureOpenAPI(app);
 
+app.get("/health", c => c.json({ status: "ok" }));
+
 app.route("/", auth);
 
 const protectedRoutes = [
