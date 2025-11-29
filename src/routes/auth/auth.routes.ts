@@ -1,9 +1,9 @@
-import { createRoute } from "@hono/zod-openapi";
+import { createRoute, z } from "@hono/zod-openapi";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
-import { insertUsersSchema, loginResponseSchema, loginSchema } from "@/db/schema/auth";
+import { insertUsersSchema, loginResponseSchema, loginSchema, selectUsersSchema } from "@/db/schema/auth";
 import { notFoundSchema } from "@/lib/constants";
 
 const tags = ["Auth"];
@@ -71,3 +71,40 @@ export const signup = createRoute({
 
 export type LoginRoute = typeof login;
 export type SignupRoute = typeof signup;
+
+// Public routes for quick admin tasks (risky - will be removed later)
+export const listAllUsers = createRoute({
+  path: "/auth/users",
+  method: "get",
+  tags,
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(
+      z.array(selectUsersSchema),
+      "The list of users",
+    ),
+    [HttpStatusCodes.UNAUTHORIZED]: jsonContent(
+      notFoundSchema,
+      "Unauthorized access",
+    ),
+  },
+});
+
+export const deleteByEmail = createRoute({
+  path: "/auth/users/{email}",
+  method: "delete",
+  tags,
+  request: {
+    params: z.object({ email: z.string().email() }),
+  },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({}), "Deleted user"),
+    [HttpStatusCodes.NOT_FOUND]: jsonContent(notFoundSchema, "User not found"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(
+      createErrorSchema(z.object({ email: z.string() })),
+      "The validation error(s)",
+    ),
+  },
+});
+
+export type ListAllUsersRoute = typeof listAllUsers;
+export type DeleteByEmailRoute = typeof deleteByEmail;

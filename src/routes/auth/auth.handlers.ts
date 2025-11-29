@@ -1,4 +1,5 @@
 import { compareSync, genSaltSync, hashSync } from "bcrypt-ts";
+import { eq } from "drizzle-orm";
 import { sign as signJWT } from "hono/jwt";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 
@@ -8,7 +9,7 @@ import db from "@/db";
 import { users } from "@/db/schema/auth";
 import env from "@/env";
 
-import type { LoginRoute, SignupRoute } from "./auth.routes";
+import type { DeleteByEmailRoute, ListAllUsersRoute, LoginRoute, SignupRoute } from "./auth.routes";
 
 export const login: AppRouteHandler<LoginRoute> = async (c) => {
   const { email, password } = c.req.valid("json");
@@ -98,4 +99,23 @@ export const signup: AppRouteHandler<SignupRoute> = async (c) => {
       createdAt: newUser.createdAt,
     },
   }, HttpStatusCodes.OK);
+};
+
+export const getAllUsers: AppRouteHandler<ListAllUsersRoute> = async (c) => {
+  const allUsers = await db.query.users.findMany();
+  return c.json(allUsers, HttpStatusCodes.OK);
+};
+
+export const deleteByEmail: AppRouteHandler<DeleteByEmailRoute> = async (c) => {
+  const { email } = c.req.valid("param");
+
+  const [deleted] = await db.delete(users)
+    .where(eq(users.email, email))
+    .returning();
+
+  if (!deleted) {
+    return c.json({ message: "User not found" }, HttpStatusCodes.NOT_FOUND);
+  }
+
+  return c.json({}, HttpStatusCodes.OK);
 };
