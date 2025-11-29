@@ -31,11 +31,11 @@ export const insertUsersSchema = createInsertSchema(
   users,
   {
     password: schema => schema.password
-      .min(8, "Password must be at least 8 characters long.")
-      .regex(
-        /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[a-zA-Z\d]{8,}$/,
-        "Password must contain at least one uppercase letter, one lowercase letter, and one number.",
-      ),
+      .min(8, "Password must be at least 8 characters long."),
+    // .regex(
+    //   /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[a-zA-Z\d]{8,}$/,
+    //   "Password must contain at least one uppercase letter, one lowercase letter, and one number.",
+    // ),
     email: schema => schema.email.email("Invalid email address."),
     name: schema => schema.name.min(1, "Name cannot be empty."),
   },
