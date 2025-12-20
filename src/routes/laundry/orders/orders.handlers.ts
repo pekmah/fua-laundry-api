@@ -4,8 +4,7 @@ import * as HttpStatusCodes from "stoker/http-status-codes";
 import type { AppRouteHandler } from "@/lib/types";
 
 import db from "@/db";
-import { image, laundryItem, log, message, order, payment } from "@/db/schema/order";
-import { sendOrderImagesMessage, sendWhatsappCollectOrderMessage, sendWhatsappCompleteOrderMessage, sendWhatsappOrderMessage, TemplateName } from "@/lib/message";
+import { image, laundryItem, log, order, payment } from "@/db/schema/order";
 import { ORDER_STAGES } from "@/lib/stages";
 import { generateOrderId, validatePhoneNumber } from "@/lib/utils";
 
@@ -58,32 +57,32 @@ export const create: AppRouteHandler<Create> = async (c) => {
   }
 
   // send whatsapp message
-  const msg = await sendWhatsappOrderMessage({
-    recipientPhone: validatedPhoneNumber.phone,
-    payload: {
-      customerName: data.customerName,
-      orderId: _order.orderNumber,
-      totalAmount: data.totalAmount.toString(),
-      pickupDate: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toLocaleDateString("en-GB"),
+  // const msg = await sendWhatsappOrderMessage({
+  //   recipientPhone: validatedPhoneNumber.phone,
+  //   payload: {
+  //     customerName: data.customerName,
+  //     orderId: _order.orderNumber,
+  //     totalAmount: data.totalAmount.toString(),
+  //     pickupDate: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toLocaleDateString("en-GB"),
 
-    },
-  });
+  //   },
+  // });
 
   // save message
-  await db.insert(message).values({
-    orderId: _order.id,
-    status: msg.messages[0].message_status,
-    whatsappId: msg.messages[0].id,
-    recipient: validatedPhoneNumber.phone,
-    templateName: "CREATE_LAUNDRY_ORDER",
-    payload: JSON.stringify(msg),
-  });
+  // await db.insert(message).values({
+  //   orderId: _order.id,
+  //   status: msg.messages[0].message_status,
+  //   whatsappId: msg.messages[0].id,
+  //   recipient: validatedPhoneNumber.phone,
+  //   templateName: "CREATE_LAUNDRY_ORDER",
+  //   payload: JSON.stringify(msg),
+  // });
 
-  await sendOrderImagesMessage({
-    recipientPhone: validatedPhoneNumber.phone,
-    imageUrls: images.map(img => img.url),
-    orderId: _order.id,
-  });
+  // await sendOrderImagesMessage({
+  //   recipientPhone: validatedPhoneNumber.phone,
+  //   imageUrls: images.map(img => img.url),
+  //   orderId: _order.id,
+  // });
 
   // Refetch the order with related data to return
   const orderWithDetails = await db.query.order.findFirst({
@@ -386,37 +385,37 @@ export const updateStatus: AppRouteHandler<UpdateStatus> = async (c) => {
   });
 
   // send whatsapp message
-  const msg = status === ORDER_STAGES[3]
-    ? await sendWhatsappCompleteOrderMessage({
-      recipientPhone: orderExists.customerPhone,
-      payload: {
-        customerName: orderExists.customerName,
-        orderId: orderExists.orderNumber,
-        date: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toLocaleDateString("en-GB"),
-      },
-    })
-    : status === ORDER_STAGES[4]
-      ? await sendWhatsappCollectOrderMessage({
-        recipientPhone: orderExists.customerPhone,
-        payload: {
-          customerName: orderExists.customerName,
-          orderId: orderExists.orderNumber,
-          date: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toLocaleDateString("en-GB"),
-        },
-      })
-      : null;
+  // const msg = status === ORDER_STAGES[3]
+  //   ? await sendWhatsappCompleteOrderMessage({
+  //     recipientPhone: orderExists.customerPhone,
+  //     payload: {
+  //       customerName: orderExists.customerName,
+  //       orderId: orderExists.orderNumber,
+  //       date: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toLocaleDateString("en-GB"),
+  //     },
+  //   })
+  //   : status === ORDER_STAGES[4]
+  //     ? await sendWhatsappCollectOrderMessage({
+  //       recipientPhone: orderExists.customerPhone,
+  //       payload: {
+  //         customerName: orderExists.customerName,
+  //         orderId: orderExists.orderNumber,
+  //         date: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toLocaleDateString("en-GB"),
+  //       },
+  //     })
+  //     : null;
 
-  if (msg) {
-  // save message
-    await db.insert(message).values({
-      orderId: orderExists.id,
-      status: msg.messages[0].message_status,
-      whatsappId: msg.messages[0].id,
-      recipient: orderExists.customerPhone,
-      templateName: status === ORDER_STAGES[3] ? TemplateName.LAUNDRY_ORDER_COMPLETED : TemplateName.LAUNDRY_ORDER_COLLECTED,
-      payload: JSON.stringify(msg),
-    });
-  }
+  // if (msg) {
+  // // save message
+  //   await db.insert(message).values({
+  //     orderId: orderExists.id,
+  //     status: msg.messages[0].message_status,
+  //     whatsappId: msg.messages[0].id,
+  //     recipient: orderExists.customerPhone,
+  //     templateName: status === ORDER_STAGES[3] ? TemplateName.LAUNDRY_ORDER_COMPLETED : TemplateName.LAUNDRY_ORDER_COLLECTED,
+  //     payload: JSON.stringify(msg),
+  //   });
+  // }
 
   return c.json({
     message: "Order status updated successfully!",
