@@ -84,7 +84,6 @@ describe("laundry categories routes", () => {
     it("validates the id parameter", async () => {
       const response = await client.laundry.categories[":id"].$get({
         param: {
-          // @ts-expect-error: Invalid id type
           id: "value",
         },
       });
@@ -120,7 +119,6 @@ describe("laundry categories routes", () => {
     it("validates the id parameter", async () => {
       const response = await client.laundry.categories[":id"].$patch({
         param: {
-          // @ts-expect-error: Invalid id type
           id: "invalid",
         },
         json: {
@@ -163,7 +161,6 @@ describe("laundry categories routes", () => {
     it("validates the id parameter", async () => {
       const response = await client.laundry.categories[":id"].$delete({
         param: {
-          // @ts-expect-error: Invalid id type
           id: "invalid",
         },
       });

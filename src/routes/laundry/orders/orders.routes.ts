@@ -133,6 +133,18 @@ export const getOne = createRoute({
   },
 });
 
+export const getPublic = createRoute({
+  path: "/order",
+  method: "get",
+  tags,
+  request: { headers: z.object({ "x-tracking-token": z.string().regex(/^[A-Za-z0-9_-]{43}$/) }) },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.any(), "Customer order tracking details"),
+    [HttpStatusCodes.NOT_FOUND]: jsonContent(notFoundSchema, "Order not found"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(z.any(), "Invalid tracking token"),
+  },
+});
+
 export const getReport = createRoute({
   path: "/orders/report",
   method: "get",
@@ -194,5 +206,6 @@ export type List = typeof list;
 export type ListLaundryItems = typeof listLaundryItems;
 export type ListPayments = typeof listPayments;
 export type GetOne = typeof getOne;
+export type GetPublic = typeof getPublic;
 export type GetReport = typeof getReport;
 export type UpdateStatus = typeof updateStatus;

@@ -25,18 +25,14 @@ export async function authMiddleware(c: Context<AppBindings>, next: Next) {
 
   const token = authHeader.split(" ")[1];
 
+  let payload: typeof tokenPayloadSchema;
   try {
-    const payload = await verify(token, env.AUTH_SECRET) as unknown as typeof tokenPayloadSchema;
-
-    if (!payload) {
-      throw new HTTPException(401, { message: "Invalid token" });
-    }
-
-    c.set("user", payload);
-    await next();
+    payload = await verify(token, env.AUTH_SECRET, "HS256") as unknown as typeof tokenPayloadSchema;
   }
   // eslint-disable-next-line unused-imports/no-unused-vars
   catch (_) {
     throw new HTTPException(401, { message: "Invalid token" });
   }
+  c.set("user", payload);
+  await next();
 }

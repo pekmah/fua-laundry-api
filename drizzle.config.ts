@@ -5,8 +5,7 @@ import env from "@/env";
 export default defineConfig({
   schema: "./src/db/schema",
   out: "./src/db/migrations",
-  dialect: "sqlite",
-  driver: "turso",
+  dialect: "turso",
   dbCredentials: {
     url: env.DATABASE_URL,
     authToken: env.DATABASE_AUTH_TOKEN,

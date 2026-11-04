@@ -1,45 +1,11 @@
 import env from "@/env";
+import { randomInt } from "node:crypto";
 
 export function generateOrderId() {
   // generate id of formate (env.prefix + 5 digit random number from current date)
   const prefix = env.ORDER_PREFIX;
 
-  const now = new Date();
-  const timestamp
-      = now.getHours().toString().padStart(2, "0")
-        + now.getMinutes().toString().padStart(2, "0")
-        + now.getSeconds().toString().padStart(2, "0");
-
-  return `${prefix}${timestamp}`;
-}
-
-/**
- * Creates a text parameter object for WhatsApp message templates.
- *
- * @param {string} text - The text content of the parameter.
- * @param {string} parameter_name - The name of the parameter.
- * @returns {object} - An object representing the text parameter.
- */
-export function createTextParameter(text: string, parameter_name: string) {
-  return {
-    type: "text",
-    text,
-    parameter_name,
-  };
-}
-
-/**
- * Renders a base URL for Meta API endpoints
- * @returns Constructed base URL
- */
-export function renderMetaUrl(): string {
-  const META_URL = env.META_URL;
-  const META_URL_VERSION = env.META_URL_VERSION;
-  const META_SENDER_ID = env.META_SENDER_ID;
-
-  const id = META_SENDER_ID;
-
-  return `${META_URL}/${META_URL_VERSION}/${id}`;
+  return `${prefix}${randomInt(0, 1_000_000).toString().padStart(6, "0")}`;
 }
 
 interface IValidatedPhone {

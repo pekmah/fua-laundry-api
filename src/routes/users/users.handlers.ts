@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 
 import type { AppRouteHandler } from "@/lib/types";
@@ -10,14 +11,16 @@ import { ZOD_ERROR_CODES, ZOD_ERROR_MESSAGES } from "@/lib/constants";
 import type { GetOneRoute, ListRoute, PatchRoute, RemoveRoute } from "./users.routes";
 
 export const list: AppRouteHandler<ListRoute> = async (c) => {
-  const tasks = await db.query.users.findMany();
+  const tasks = await db.query.users.findMany({ columns: { password: false, updatedAt: false } });
   return c.json(tasks, HttpStatusCodes.OK);
 };
 
 export const getOne: AppRouteHandler<GetOneRoute> = async (c) => {
   const { id } = (c.req.valid("param"));
+  if ((c.get("user") as unknown as { id: number }).id !== id) throw new HTTPException(403, { message: "Forbidden" });
 
   const user = await db.query.users.findFirst({
+    columns: { password: false, updatedAt: false },
     where(fields, operators) {
       return operators.eq(fields.id, id);
     },
@@ -37,6 +40,7 @@ export const getOne: AppRouteHandler<GetOneRoute> = async (c) => {
 
 export const patch: AppRouteHandler<PatchRoute> = async (c) => {
   const { id } = c.req.valid("param");
+  if ((c.get("user") as unknown as { id: number }).id !== id) throw new HTTPException(403, { message: "Forbidden" });
   const updates = c.req.valid("json");
 
   if (Object.keys(updates).length === 0) {
@@ -61,7 +65,7 @@ export const patch: AppRouteHandler<PatchRoute> = async (c) => {
   const [task] = await db.update(users)
     .set(updates)
     .where(eq(users.id, id))
-    .returning();
+    .returning({ id: users.id, name: users.name, email: users.email, createdAt: users.createdAt });
 
   if (!task) {
     return c.json(
@@ -77,6 +81,7 @@ export const patch: AppRouteHandler<PatchRoute> = async (c) => {
 
 export const remove: AppRouteHandler<RemoveRoute> = async (c) => {
   const { id } = c.req.valid("param");
+  if ((c.get("user") as unknown as { id: number }).id !== id) throw new HTTPException(403, { message: "Forbidden" });
   const [user] = await db.delete(users)
     .where(eq(users.id, id))
     .returning();

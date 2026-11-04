@@ -5,8 +5,6 @@ import * as routes from "./auth.routes";
 
 const router = createRouter()
   .openapi(routes.login, handlers.login)
-  .openapi(routes.signup, handlers.signup)
-  .openapi(routes.listAllUsers, handlers.getAllUsers)
-  .openapi(routes.deleteByEmail, handlers.deleteByEmail);
+  .openapi(routes.signup, handlers.signup);
 
 export default router;

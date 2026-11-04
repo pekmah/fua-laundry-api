@@ -14,6 +14,6 @@ const router = createRouter()
   .openapi(routes.updateStatus, handlers.updateStatus);
 
 export const publicOrderRoutes = createRouter()
-  .openapi(routes.getOne, handlers.getOne);
+  .openapi(routes.getPublic, handlers.getPublic);
 
 export default router;

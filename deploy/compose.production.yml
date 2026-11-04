@@ -1,0 +1,33 @@
+services:
+  fua-lms-tracking:
+    image: fua-lms-tracking:20261104-initial
+    restart: unless-stopped
+    networks:
+      - edge
+  fua-lms-api:
+    image: ${FUA_IMAGE}
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - fua_lms_data:/data
+    networks:
+      - edge
+      - openwa
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:9999/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  edge:
+    external: true
+    name: contabo_default
+  openwa:
+    external: true
+    name: cruiz-openwa_data
+
+volumes:
+  fua_lms_data:
+    name: fua_lms_data

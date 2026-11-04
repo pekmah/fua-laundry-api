@@ -1,6 +1,8 @@
 import { compareSync, genSaltSync, hashSync } from "bcrypt-ts";
 import { eq } from "drizzle-orm";
 import { sign as signJWT } from "hono/jwt";
+import { HTTPException } from "hono/http-exception";
+import { timingSafeEqual } from "node:crypto";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 
 import type { AppRouteHandler } from "@/lib/types";
@@ -59,6 +61,13 @@ export const login: AppRouteHandler<LoginRoute> = async (c) => {
 };
 
 export const signup: AppRouteHandler<SignupRoute> = async (c) => {
+  if (env.NODE_ENV === "production") {
+    const provided = c.req.header("X-Signup-Key") ?? "";
+    const expected = env.SIGNUP_KEY ?? "";
+    if (!expected || Buffer.byteLength(provided) !== Buffer.byteLength(expected) || !timingSafeEqual(Buffer.from(provided), Buffer.from(expected))) {
+      throw new HTTPException(403, { message: "Registration is closed" });
+    }
+  }
   const { email, password, name } = c.req.valid("json");
   const salt = genSaltSync(10);
   const hashedPassword = hashSync(password, salt);

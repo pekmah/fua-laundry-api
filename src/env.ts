@@ -17,17 +17,23 @@ const EnvSchema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]),
   DATABASE_URL: z.string().url(),
   AUTH_SECRET: z.string(),
+  SIGNUP_KEY: z.string().min(32).optional(),
   DATABASE_AUTH_TOKEN: z.string().optional(),
   ORDER_PREFIX: z.string().default("LND"),
 
-  META_PHONE_NUMBER: z.string(),
-  META_URL: z.string(),
-  META_URL_VERSION: z.string(),
-  META_SENDER_ID: z.string(),
-  META_WBAID: z.string(),
-  META_API_KEY: z.string(),
+  OPENWA_BASE_URL: z.string().url().optional(),
+  OPENWA_SESSION_ID: z.string().optional(),
+  OPENWA_API_KEY: z.string().optional(),
+  TRACKING_BASE_URL: z.string().url().optional(),
 }).superRefine((input, ctx) => {
-  if (input.NODE_ENV === "production" && !input.DATABASE_AUTH_TOKEN) {
+  const openwa = [input.OPENWA_BASE_URL, input.OPENWA_SESSION_ID, input.OPENWA_API_KEY];
+  if (openwa.some(Boolean) && !openwa.every(Boolean)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OPENWA_BASE_URL"], message: "Configure all OpenWA settings together" });
+  }
+  if (input.NODE_ENV === "production" && input.AUTH_SECRET.length < 32) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["AUTH_SECRET"], message: "Must be at least 32 characters in production" });
+  }
+  if (input.NODE_ENV === "production" && !input.DATABASE_URL.startsWith("file:") && !input.DATABASE_AUTH_TOKEN) {
     ctx.addIssue({
       code: z.ZodIssueCode.invalid_type,
       expected: "string",

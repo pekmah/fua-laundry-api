@@ -2,6 +2,7 @@ import { z } from "@hono/zod-openapi";
 import { relations } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { createInsertSchema, createSelectSchema } from "drizzle-zod";
+import { randomBytes } from "node:crypto";
 
 import env from "@/env";
 
@@ -15,7 +16,8 @@ export const order = sqliteTable("orders", {
   totalAmount: integer("total_amount", { mode: "number" }).notNull(),
   paymentAmount: integer("payment_amount", { mode: "number" }).notNull(),
   status: text("status").notNull().default("pending"),
-  orderNumber: text("order_number").notNull().default("LNDXXXX"),
+  orderNumber: text("order_number").notNull().unique(),
+  trackingToken: text("tracking_token").notNull().unique().$defaultFn(() => randomBytes(32).toString("base64url")),
   createdAt: integer("created_at", { mode: "timestamp" }).$defaultFn(
     () => new Date(),
   ),
@@ -161,6 +163,9 @@ export const orderRelationship = relations(order, ({ many }) => ({
 export const createOrderSchema = createInsertSchema(order)
   .omit({
     id: true,
+    orderNumber: true,
+    trackingToken: true,
+    status: true,
     createdAt: true,
     updatedAt: true,
   })
@@ -186,7 +191,7 @@ export const createPaymentSchema = createInsertSchema(payment).omit({
   orderId: true,
   createdAt: true,
   updatedAt: true,
-});
+}).extend({ amount: z.number().int().positive() });
 
 export const selectOrderSchema = createSelectSchema(order).omit({
   createdAt: true,
