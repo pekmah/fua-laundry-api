@@ -26,10 +26,22 @@ const EnvSchema = z.object({
   OPENWA_SESSION_ID: z.string().optional(),
   OPENWA_API_KEY: z.string().optional(),
   TRACKING_BASE_URL: z.string().url().optional(),
+  SMTP_HOST: z.string().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  SMTP_USER: z.string().email().optional(),
+  SMTP_PASSWORD: z.string().min(1).optional(),
+  SMTP_FROM: z.string().email().optional(),
 }).superRefine((input, ctx) => {
   const openwa = [input.OPENWA_BASE_URL, input.OPENWA_SESSION_ID, input.OPENWA_API_KEY];
   if (openwa.some(Boolean) && !openwa.every(Boolean)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OPENWA_BASE_URL"], message: "Configure all OpenWA settings together" });
+  }
+  const smtp = [input.SMTP_HOST, input.SMTP_PORT, input.SMTP_USER, input.SMTP_PASSWORD, input.SMTP_FROM];
+  if (smtp.some(Boolean) && !smtp.every(Boolean)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["SMTP_HOST"], message: "Configure all SMTP settings together" });
+  }
+  if (input.SMTP_PORT && input.SMTP_PORT !== 465 && input.SMTP_PORT !== 587) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["SMTP_PORT"], message: "SMTP port must be 465 (TLS) or 587 (STARTTLS)" });
   }
   if (input.NODE_ENV === "production" && input.AUTH_SECRET.length < 32) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["AUTH_SECRET"], message: "Must be at least 32 characters in production" });
