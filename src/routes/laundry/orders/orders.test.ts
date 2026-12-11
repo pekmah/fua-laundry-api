@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import app from "@/app";
 import db from "@/db";
 import { order } from "@/db/schema/order";
+import { users } from "@/db/schema/auth";
 import env from "@/env";
 
 describe("order payments", () => {
@@ -14,7 +15,8 @@ describe("order payments", () => {
 
   beforeAll(async () => {
     execSync("bun drizzle-kit push", { stdio: "ignore" });
-    await db.insert(order).values({ customerName: "Test", customerPhone: "254700000000", totalAmount: 1000, paymentAmount: 700, orderNumber, status: "created" });
+    await db.insert(users).values({ id: 1, name: "Test", email: "test@example.com", password: "not-used" });
+    await db.insert(order).values({ ownerId: 1, customerName: "Test", customerPhone: "254700000000", totalAmount: 1000, paymentAmount: 700, orderNumber, status: "created" });
     token = await sign({ id: 1, email: "test@example.com", exp: Math.floor(Date.now() / 1000) + 60 }, env.AUTH_SECRET);
   });
   afterAll(() => rmSync("test.db", { force: true }));

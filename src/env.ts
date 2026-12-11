@@ -18,6 +18,7 @@ const EnvSchema = z.object({
   DATABASE_URL: z.string().url(),
   AUTH_SECRET: z.string(),
   SIGNUP_KEY: z.string().min(32).optional(),
+  FUA_PANEL_RATE_LIMIT_SECRET: z.string().min(32).optional(),
   DATABASE_AUTH_TOKEN: z.string().optional(),
   ORDER_PREFIX: z.string().default("LND"),
 

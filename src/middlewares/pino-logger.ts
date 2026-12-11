@@ -8,7 +8,7 @@ export function pinoLogger() {
   return logger({
     pino: pino({
       level: env.LOG_LEVEL || "info",
-      redact: { paths: ["req.headers.authorization", "req.headers['x-tracking-token']", "req.headers['x-signup-key']"], censor: "[redacted]" },
+      redact: { paths: ["req.headers.authorization", "req.headers['x-tracking-token']", "req.headers['x-signup-key']", "req.headers['x-fua-client-ip']", "req.headers['x-fua-client-signature']"], censor: "[redacted]" },
     }, pretty({ colorize: true })),
   });
 }

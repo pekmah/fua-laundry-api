@@ -7,6 +7,7 @@ import * as schema from "./schema";
 import * as auth from "./schema/auth";
 import * as laundryCategories from "./schema/laundry-categories";
 import * as order from "./schema/order";
+import * as paymentModes from "./schema/payment-modes";
 
 const client = createClient({
   url: env.DATABASE_URL,
@@ -19,6 +20,7 @@ const db = drizzle(client, {
     ...auth,
     ...laundryCategories,
     ...order,
+    ...paymentModes,
   },
 });
 

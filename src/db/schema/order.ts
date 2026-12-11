@@ -7,10 +7,12 @@ import { randomBytes } from "node:crypto";
 import env from "@/env";
 
 import { laundryCategories } from "./laundry-categories";
+import { users } from "./auth";
 
 // Order schema
 export const order = sqliteTable("orders", {
   id: integer("id", { mode: "number" }).primaryKey({ autoIncrement: true }),
+  ownerId: integer("owner_id").references(() => users.id),
   customerName: text("customer_name").notNull(),
   customerPhone: text("customer_phone").notNull(),
   totalAmount: integer("total_amount", { mode: "number" }).notNull(),
@@ -35,6 +37,9 @@ export const laundryItem = sqliteTable("laundry_items", {
     .notNull()
     .references(() => order.id),
   quantity: integer("quantity", { mode: "number" }).notNull(),
+  serviceName: text("service_name"),
+  serviceUnit: text("service_unit"),
+  unitPrice: integer("unit_price"),
   createdAt: integer("created_at", { mode: "timestamp" }).$defaultFn(
     () => new Date(),
   ),
@@ -108,6 +113,15 @@ export const message = sqliteTable("messages", {
     .$onUpdate(() => new Date()),
 });
 
+// A key and its business write are committed together. Keys are scoped to the
+// actor and operation; old mobile clients may omit them during rollout.
+export const idempotency = sqliteTable("idempotency_keys", {
+  id: text("id").primaryKey(),
+  requestHash: text("request_hash").notNull(),
+  resourceId: integer("resource_id").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+});
+
 // Defines the relationship between laundry items and their categories & orders.
 export const laundryItemsRelationship = relations(laundryItem, ({ one }) => ({
   laundryCategory: one(laundryCategories, {
@@ -163,20 +177,22 @@ export const orderRelationship = relations(order, ({ many }) => ({
 export const createOrderSchema = createInsertSchema(order)
   .omit({
     id: true,
+    ownerId: true,
     orderNumber: true,
     trackingToken: true,
     status: true,
     createdAt: true,
     updatedAt: true,
   })
+  .extend({ customerName: z.string().trim().min(1).max(200), totalAmount: z.number().int().nonnegative(), paymentAmount: z.number().int().nonnegative() })
   .merge(
     z.object({
       laundryItems: z.array(
         createInsertSchema(laundryItem).pick({
           laundryCategoryId: true,
           quantity: true,
-        }),
-      ),
+        }).extend({ quantity: z.number().int().positive(), expectedUnitPrice: z.number().int().nonnegative().optional() }),
+      ).min(1),
       images: z.array(
         createInsertSchema(image).pick({
           url: true,

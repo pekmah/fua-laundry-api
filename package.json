@@ -14,6 +14,7 @@
     "lint:fix": "npm run lint --fix",
     "test": "cross-env NODE_ENV=test vitest",
     "build": "tsup src/index.ts --format esm,cjs --sourcemap --out-dir dist",
+    "bootstrap:admin": "bun run src/db/bootstrap-admin.ts",
     "pm2:start": "pm2 start dist/index.mjs --name fua-laundry-api --interpreter bun --env production",
     "pm2:restart": "pm2 restart fua-laundry-api",
     "pm2:stop": "pm2 stop fua-laundry-api",

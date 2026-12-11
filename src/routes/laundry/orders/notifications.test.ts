@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import app from "@/app";
 import db from "@/db";
 import { laundryCategories } from "@/db/schema/laundry-categories";
+import { users } from "@/db/schema/auth";
 import { message } from "@/db/schema/order";
 import { order } from "@/db/schema/order";
 import env from "@/env";
@@ -14,7 +15,8 @@ describe("order notification outbox", () => {
   let token: string;
   beforeAll(async () => {
     execSync("bun drizzle-kit push", { stdio: "ignore" });
-    await db.insert(laundryCategories).values({ name: "Shirts", unit: "piece", unitPrice: 100 });
+    await db.insert(users).values({ id: 1, name: "Test", email: "test@example.com", password: "not-used" });
+    await db.insert(laundryCategories).values({ ownerId: 1, name: "Shirts", unit: "piece", unitPrice: 100 });
     token = await sign({ id: 1, email: "test@example.com", exp: Math.floor(Date.now() / 1000) + 60 }, env.AUTH_SECRET);
   });
   afterAll(() => { vi.restoreAllMocks(); rmSync("test.db", { force: true }); });
