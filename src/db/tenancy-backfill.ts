@@ -54,7 +54,7 @@ try {
   tx = await client.transaction(apply ? "write" : "read");
   const errors: string[] = [];
   const journal = JSON.parse(await readFile("./src/db/baseline/meta/_journal.json", "utf8")) as { entries: { tag: string; when: number }[] };
-  if (!journal.entries.at(-1)?.tag.startsWith("0022_")) throw new Error("The expected tenancy baseline is not the latest migration.");
+  if (!journal.entries.at(-1)?.tag.startsWith("0024_")) throw new Error("The expected tenancy baseline is not the latest migration.");
   const recorded = await tx.execute("SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at");
   if (recorded.rows.length !== journal.entries.length) throw new Error("Database migration history is not the complete expected baseline.");
   for (let i = 0; i < journal.entries.length; i++) {
@@ -63,8 +63,8 @@ try {
     if (recorded.rows[i].hash !== hash || Number(recorded.rows[i].created_at) !== entry.when) throw new Error("Database migration history does not match the expected baseline.");
   }
   for (const row of input.assignments) {
-    const membership = await tx.execute({ sql: "SELECT b.id FROM branch_memberships m JOIN branches b ON b.id=m.branch_id JOIN organisations o ON o.id=b.organisation_id JOIN users u ON u.id=m.user_id WHERE m.user_id=? AND b.id=? AND m.active=1 AND b.active=1 AND o.active=1 AND u.active=1", args: [row.userId, row.branchId] });
-    if (membership.rows.length !== 1) errors.push(`User ${row.userId} has no active membership in branch ${row.branchId}.`);
+    const membership = await tx.execute({ sql: "SELECT b.id FROM branch_memberships m JOIN branches b ON b.id=m.branch_id JOIN organisations o ON o.id=b.organisation_id JOIN users u ON u.id=m.user_id WHERE m.user_id=? AND b.id=? AND m.active=1 AND m.role='owner' AND b.active=1 AND o.active=1 AND u.active=1", args: [row.userId, row.branchId] });
+    if (membership.rows.length !== 1) errors.push(`User ${row.userId} has no active owner membership in branch ${row.branchId}.`);
   }
   const tables = [
     { name: "orders", owner: "owner_id", key: "id" },
@@ -83,20 +83,19 @@ try {
     const rows: { key: number; branch: number }[] = [];
     for (const row of result.rows) {
       const owner = row.owner_id === null ? null : Number(row.owner_id);
-      const branch = owner === null ? undefined : mapping.get(owner);
+      const branch = row.branch_id !== null ? Number(row.branch_id) : owner === null ? undefined : mapping.get(owner);
       if (!branch) { errors.push(`${table.name} has an unmapped or missing owner (record ${row.resource_id}).`); continue; }
-      if (row.branch_id !== null && Number(row.branch_id) !== branch) { errors.push(`${table.name} record ${row.resource_id} already belongs to a different branch.`); continue; }
       rows.push({ key: Number(row.resource_id), branch });
     }
     prepared.set(table.name, rows);
   }
   const [legacyTasks] = (await tx.execute("SELECT count(*) AS n FROM tasks")).rows;
   if (Number(legacyTasks.n) > 0) errors.push("The legacy tasks table has records with no owner; map them explicitly before migration.");
-  const categories = await tx.execute("SELECT id, owner_id, lower(trim(name)) AS normalized_name, active FROM laundry_categories");
+  const categories = await tx.execute("SELECT id, owner_id, branch_id, lower(trim(name)) AS normalized_name, active FROM laundry_categories");
   const catalog = new Map<string, number>();
   for (const row of categories.rows) {
     if (!Number(row.active)) continue;
-    const branch = mapping.get(Number(row.owner_id));
+    const branch = row.branch_id !== null ? Number(row.branch_id) : mapping.get(Number(row.owner_id));
     if (!branch) continue;
     const name = String(row.normalized_name);
     const k = `${branch}:${name}`;
@@ -104,17 +103,17 @@ try {
     else catalog.set(k, Number(row.id));
   }
   const relationshipChecks = [
-    { name: "order items and services", sql: "SELECT li.id, o.owner_id AS left_owner, c.owner_id AS right_owner FROM laundry_items li LEFT JOIN orders o ON o.id=li.order_id LEFT JOIN laundry_categories c ON c.id=li.laundry_category_id" },
-    { name: "machine loads and machines", sql: "SELECT l.id, l.owner_id AS left_owner, m.owner_id AS right_owner FROM machine_loads l LEFT JOIN machines m ON m.id=l.machine_id" },
-    { name: "load units and orders", sql: "SELECT lu.id, l.owner_id AS left_owner, o.owner_id AS right_owner FROM machine_load_units lu LEFT JOIN machine_loads l ON l.id=lu.load_id LEFT JOIN tracked_units u ON u.id=lu.unit_id LEFT JOIN laundry_items li ON li.id=u.laundry_item_id LEFT JOIN orders o ON o.id=li.order_id" },
-    { name: "forecast entries and orders", sql: "SELECT f.id, sf.owner_id AS left_owner, o.owner_id AS right_owner FROM schedule_forecast_orders f LEFT JOIN schedule_forecasts sf ON sf.id=f.forecast_id LEFT JOIN orders o ON o.id=f.order_id" },
-    { name: "scan expected and scanned units", sql: "SELECT s.id, expected.owner_id AS left_owner, actual.owner_id AS right_owner FROM unit_scans s LEFT JOIN orders expected ON expected.id=s.expected_order_id LEFT JOIN tracked_units u ON u.id=s.scanned_unit_id LEFT JOIN laundry_items li ON li.id=u.laundry_item_id LEFT JOIN orders actual ON actual.id=li.order_id WHERE s.scanned_unit_id IS NOT NULL" },
+    { name: "order items and services", sql: "SELECT li.id, o.owner_id AS left_owner, o.branch_id AS left_branch, c.owner_id AS right_owner, c.branch_id AS right_branch FROM laundry_items li LEFT JOIN orders o ON o.id=li.order_id LEFT JOIN laundry_categories c ON c.id=li.laundry_category_id" },
+    { name: "machine loads and machines", sql: "SELECT l.id, l.owner_id AS left_owner, l.branch_id AS left_branch, m.owner_id AS right_owner, m.branch_id AS right_branch FROM machine_loads l LEFT JOIN machines m ON m.id=l.machine_id" },
+    { name: "load units and orders", sql: "SELECT lu.id, l.owner_id AS left_owner, l.branch_id AS left_branch, o.owner_id AS right_owner, o.branch_id AS right_branch FROM machine_load_units lu LEFT JOIN machine_loads l ON l.id=lu.load_id LEFT JOIN tracked_units u ON u.id=lu.unit_id LEFT JOIN laundry_items li ON li.id=u.laundry_item_id LEFT JOIN orders o ON o.id=li.order_id" },
+    { name: "forecast entries and orders", sql: "SELECT f.id, sf.owner_id AS left_owner, sf.branch_id AS left_branch, o.owner_id AS right_owner, o.branch_id AS right_branch FROM schedule_forecast_orders f LEFT JOIN schedule_forecasts sf ON sf.id=f.forecast_id LEFT JOIN orders o ON o.id=f.order_id" },
+    { name: "scan expected and scanned units", sql: "SELECT s.id, expected.owner_id AS left_owner, expected.branch_id AS left_branch, actual.owner_id AS right_owner, actual.branch_id AS right_branch FROM unit_scans s LEFT JOIN orders expected ON expected.id=s.expected_order_id LEFT JOIN tracked_units u ON u.id=s.scanned_unit_id LEFT JOIN laundry_items li ON li.id=u.laundry_item_id LEFT JOIN orders actual ON actual.id=li.order_id WHERE s.scanned_unit_id IS NOT NULL" },
   ];
   for (const check of relationshipChecks) {
     const result = await tx.execute(check.sql);
     for (const row of result.rows) {
-      const left = row.left_owner === null ? undefined : mapping.get(Number(row.left_owner));
-      const right = row.right_owner === null ? undefined : mapping.get(Number(row.right_owner));
+      const left = row.left_branch !== null ? Number(row.left_branch) : row.left_owner === null ? undefined : mapping.get(Number(row.left_owner));
+      const right = row.right_branch !== null ? Number(row.right_branch) : row.right_owner === null ? undefined : mapping.get(Number(row.right_owner));
       if (!left || !right || left !== right) errors.push(`${check.name} have an orphan or cross-branch relation (record ${row.id}).`);
     }
   }
@@ -131,6 +130,37 @@ try {
     const result = await tx.execute(check.sql);
     if (result.rows.length) errors.push(`${check.name} has ${result.rows.length} inconsistent relationships.`);
   }
+  // Historical public media cannot become private through a database mapping.
+  // Refuse the entire copy until a verified private-media migration exists.
+  const media = (await tx.execute("SELECT (SELECT count(*) FROM images) + (SELECT count(*) FROM unit_quality_events WHERE photo_url IS NOT NULL OR photo_public_id IS NOT NULL) + (SELECT count(*) FROM messages WHERE CASE WHEN json_valid(payload)=0 THEN 1 WHEN json_extract(payload,'$.kind')='image' THEN 1 ELSE 0 END) AS n")).rows[0];
+  if (Number(media.n)) errors.push(`Public historical media requires verified private migration (${media.n} records).`);
+  const sending = (await tx.execute("SELECT count(*) AS n FROM messages WHERE status='sending'")).rows[0];
+  if (Number(sending.n)) errors.push(`Legacy notifications are in flight (${sending.n} records); resolve their outcomes before mapping.`);
+  const scopedChecks = [
+    {name: "branch customer settings", sql: "SELECT s.order_id AS id FROM branch_customer_settings s LEFT JOIN orders o ON o.id=s.order_id WHERE o.id IS NULL OR o.branch_id IS NULL OR o.branch_id<>s.branch_id"},
+    {name: "branch consent", sql: "SELECT s.id FROM branch_customer_consent_events s LEFT JOIN orders o ON o.id=s.order_id WHERE o.id IS NULL OR o.branch_id IS NULL OR o.branch_id<>s.branch_id"},
+    {name: "branch notifications", sql: "SELECT s.id FROM branch_customer_notifications s LEFT JOIN orders o ON o.id=s.order_id LEFT JOIN customer_tracking_updates u ON u.id=s.update_id WHERE o.id IS NULL OR o.branch_id IS NULL OR o.branch_id<>s.branch_id OR u.id IS NULL OR u.order_id<>s.order_id"},
+    {name: "branch forecast fingerprints", sql: "SELECT s.forecast_id AS id FROM branch_forecast_fingerprints s LEFT JOIN schedule_forecasts f ON f.id=s.forecast_id WHERE f.id IS NULL OR f.branch_id IS NULL OR f.branch_id<>s.branch_id"},
+  ];
+  for (const check of scopedChecks) if ((await tx.execute(check.sql)).rows.length) errors.push(`${check.name} have inconsistent branch relationships.`);
+  // Hash keyed records internally, including exact payment assignments, labels,
+  // tokens and unknown outcomes. Only the documented quarantine deltas differ.
+  // Digests are not exported: they can include sensitive, low-entropy fields.
+  const integrity = async (expectedQuarantine: boolean) => {
+    const digests: Record<string, string> = {};
+    for (const table of ["orders", "laundry_items", "payments", "tracked_units", "unit_labels", "customer_tracking_settings", "customer_tracking_updates", "messages"]) {
+      const rows = (await tx!.execute(`SELECT * FROM ${table} ORDER BY ${table === "customer_tracking_settings" ? "order_id" : "id"}`)).rows.map(raw => {
+        const row = { ...raw } as Record<string, unknown>;
+        if (table === "orders") delete row.branch_id;
+        if (expectedQuarantine && table === "messages" && row.status === "pending") row.status = "canceled";
+        if (expectedQuarantine && table === "customer_tracking_settings") { row.link_active = 0; row.notifications_enabled = 0; }
+        return row;
+      });
+      digests[table] = createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+    }
+    return digests;
+  };
+  const expectedIntegrity = await integrity(true);
   const before = (await tx.execute("SELECT count(*) AS n, coalesce(sum(total_amount),0) AS total, coalesce(sum(payment_amount),0) AS payable FROM orders")).rows[0];
   const paid = (await tx.execute("SELECT count(*) AS n, coalesce(sum(amount),0) AS total FROM payments")).rows[0];
   const fk = await tx.execute("PRAGMA foreign_key_check");
@@ -140,11 +170,16 @@ try {
     for (const table of tables) for (const row of prepared.get(table.name)!) {
       await tx.execute({ sql: `UPDATE ${table.name} SET branch_id=? WHERE ${table.key}=? AND branch_id IS NULL`, args: [row.branch, row.key] });
     }
+    // Legacy bearer links and queued notifications are never carried into a
+    // branch. Unknown outcomes remain unknown and are never retried here.
+    await tx.execute("UPDATE messages SET status='canceled' WHERE status='pending' AND order_id IN (SELECT id FROM orders WHERE branch_id IS NOT NULL)");
+    await tx.execute("UPDATE customer_tracking_settings SET link_active=0, notifications_enabled=0 WHERE order_id IN (SELECT id FROM orders WHERE branch_id IS NOT NULL)");
     for (const table of tables) {
       const rows = await tx.execute(`SELECT ${table.key} AS resource_id, branch_id FROM ${table.name}`);
       const expected = new Map(prepared.get(table.name)!.map(row => [row.key, row.branch]));
       if (rows.rows.length !== expected.size || rows.rows.some(row => expected.get(Number(row.resource_id)) !== Number(row.branch_id))) throw new Error(`Assignment readback failed for ${table.name}; transaction rolled back.`);
     }
+    if (JSON.stringify(expectedIntegrity) !== JSON.stringify(await integrity(false))) throw new Error("Keyed record reconciliation failed; transaction rolled back.");
     const after = (await tx.execute("SELECT count(*) AS n, coalesce(sum(total_amount),0) AS total, coalesce(sum(payment_amount),0) AS payable FROM orders")).rows[0];
     const afterPaid = (await tx.execute("SELECT count(*) AS n, coalesce(sum(amount),0) AS total FROM payments")).rows[0];
     if (JSON.stringify(before) !== JSON.stringify(after) || JSON.stringify(paid) !== JSON.stringify(afterPaid) || (await tx.execute("PRAGMA foreign_key_check")).rows.length) throw new Error("Reconciliation failed; transaction rolled back.");

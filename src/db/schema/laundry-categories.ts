@@ -27,7 +27,7 @@ export const laundryCategories = sqliteTable("laundry_categories", {
     .$defaultFn(() => new Date())
     .$onUpdate(() => new Date()),
 }, table => [
-  uniqueIndex("laundry_categories_owner_name_unique").on(table.ownerId, sql`lower(trim(${table.name}))`).where(sql`${table.active} = 1`),
+  uniqueIndex("laundry_categories_owner_name_unique").on(table.ownerId, sql`lower(trim(${table.name}))`).where(sql`${table.active} = 1 AND ${table.branchId} IS NULL`),
   uniqueIndex("laundry_categories_branch_name_unique").on(table.branchId, sql`lower(trim(${table.name}))`).where(sql`${table.active} = 1 AND ${table.branchId} IS NOT NULL`),
 ]);
 

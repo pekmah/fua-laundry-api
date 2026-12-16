@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import db from "@/db";
 import { idempotency, order, orderNumberSchema, payment } from "@/db/schema/order";
@@ -38,11 +38,11 @@ app.post("/operations/resolve", async c => {
       return { state: "committed" as const, ...found };
     }
     if (input.data.kind === "order") {
-      const found = await tx.query.order.findFirst({ columns: { id: true, orderNumber: true }, where: and(eq(order.id, existing.resourceId), eq(order.ownerId, userId)) });
-      return found ? { state: "committed" as const, orderId: found.id, orderNumber: found.orderNumber } : null;
+      const found = await tx.query.order.findFirst({ columns: { id: true, orderNumber: true }, where: and(eq(order.id, existing.resourceId), eq(order.ownerId, userId), isNull(order.branchId)) });
+      return found ? { state: "committed" as const, orderId: found.id, orderNumber: found.orderNumber } : { state: "committed_unavailable" as const };
     }
     const found = await tx.query.payment.findFirst({ where: eq(payment.id, existing.resourceId), with: { order: true } });
-    if (!found || found.order?.ownerId !== userId || found.order.orderNumber !== input.data.orderNumber) return null;
+    if (!found || found.order?.ownerId !== userId || found.order.branchId !== null || found.order.orderNumber !== input.data.orderNumber) return { state: "committed_unavailable" as const };
     return { state: "committed" as const, orderId: found.orderId, orderNumber: found.order.orderNumber, paymentId: found.id, amount: found.amount };
   });
   if (!result) return c.json({ message: "Could not verify the earlier operation. Contact an administrator." }, 409);

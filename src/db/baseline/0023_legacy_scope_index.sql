@@ -1,0 +1,2 @@
+DROP INDEX `laundry_categories_owner_name_unique`;--> statement-breakpoint
+CREATE UNIQUE INDEX `laundry_categories_owner_name_unique` ON `laundry_categories` (`owner_id`,lower(trim("name"))) WHERE "laundry_categories"."active" = 1 AND "laundry_categories"."branch_id" IS NULL;

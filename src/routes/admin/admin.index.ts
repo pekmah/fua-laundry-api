@@ -1,5 +1,5 @@
 import { compareSync, genSaltSync, hashSync } from "bcrypt-ts";
-import { and, desc, eq, gt, gte, isNull, lt, like, ne, or, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, isNull, lt, like, ne, notExists, or, inArray, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import db from "@/db";
@@ -22,6 +22,14 @@ const service = z.object({ name: z.string().trim().min(1).max(120), unit: z.stri
 const idOf = (value: string) => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : 0;
 const readBody = async (c: any) => c.req.json().catch(() => null);
 const audit = (actorId: number, action: string, target: string, details?: object) => ({ actorId, action, target, details: details ? JSON.stringify(details) : null });
+
+// Revalidate the principal inside every privileged write transaction. Middleware
+// alone cannot protect a request that was already in flight during revocation.
+export async function requireLiveAdmin(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], principal: { id: number; version?: number }) {
+  const [live] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, principal.id), eq(users.role, "admin"), eq(users.active, true), eq(users.mustChangePassword, false), eq(users.tokenVersion, principal.version ?? 0)));
+  if (!live) throw new HTTPException(401, { message: "Your administrator session has changed" });
+}
+
 
 app.post("/account/change-password", async (c) => {
   const input = z.object({ currentPassword: z.string().min(1).max(72), newPassword: password }).safeParse(await readBody(c));
@@ -53,7 +61,29 @@ app.get("/admin/me", async c => {
 
 app.get("/admin/users", async c => {
   const q = (c.req.query("q") || "").trim().slice(0, 100);
-  return c.json(await db.select(publicUser).from(users).where(q ? or(like(users.name, `%${q}%`), like(users.email, `%${q}%`)) : undefined).orderBy(users.name));
+  return c.json(await db.select(publicUser).from(users).where(and(notExists(db.select({id:branchMemberships.id}).from(branchMemberships).where(eq(branchMemberships.userId,users.id))),q ? or(like(users.name, `%${q}%`), like(users.email, `%${q}%`)) : undefined)).orderBy(users.name));
+});
+
+// Platform privileges are independent of branch membership and credentials.
+// Return only account IDs here: the regular account directory excludes branch
+// members, and this endpoint must not reveal their contact or branch details.
+app.get("/admin/platform-admins", async c => c.json(await db.select({ id: users.id }).from(users).where(and(eq(users.role, "admin"), eq(users.active, true))).orderBy(users.id)));
+
+app.post("/admin/platform-admins/:id/revoke", async c => {
+  const id = idOf(c.req.param("id"));
+  if (!id) return c.json({ message: "Invalid account" }, 422);
+  if (id === actor(c).id) return c.json({ message: "You cannot demote your own account" }, 409);
+  const result = await db.transaction(async tx => {
+    // Recheck the acting session while holding the transaction, so a recently
+    // demoted administrator cannot race another privilege change.
+    await requireLiveAdmin(tx, actor(c));
+    const [updated] = await tx.update(users).set({ role: "staff", tokenVersion: sql`${users.tokenVersion} + 1` }).where(and(eq(users.id, id), eq(users.role, "admin"), eq(users.active, true), sql`(SELECT count(*) FROM users WHERE role = 'admin' AND active = 1) > 1`)).returning({ id: users.id });
+    if (!updated) return "missing" as const;
+    await tx.insert(adminAudit).values(audit(actor(c).id, "platform_admin.revoked", `user:${id}`, { before: "admin", after: "staff" }));
+    return "revoked" as const;
+  });
+  if (result === "missing") return c.json({ message: "Active administrator not found or last administrator protected" }, 404);
+  return c.json({ message: "Platform administrator privileges revoked" });
 });
 
 app.post("/admin/users", async c => {
@@ -62,6 +92,7 @@ app.post("/admin/users", async c => {
   if (await db.query.users.findFirst({ where: sql`lower(trim(${users.email})) = ${input.data.email}` })) return c.json({ message: "An account with this email already exists" }, 409);
   try {
     const result = await db.transaction(async tx => {
+      await requireLiveAdmin(tx, actor(c));
       const [created] = await tx.insert(users).values({ ...input.data, password: hashSync(input.data.password, genSaltSync(10)), mustChangePassword: true, passwordExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000) }).returning(publicUser);
       await tx.insert(adminAudit).values(audit(actor(c).id, "user.created", `user:${created.id}`, { role: created.role }));
       return created;
@@ -80,8 +111,11 @@ app.patch("/admin/users/:id", async c => {
   if (id === actor(c).id && (input.data.active === false || input.data.role === "staff")) return c.json({ message: "You cannot disable or demote your own account" }, 409);
   try {
     const result = await db.transaction(async tx => {
+      await requireLiveAdmin(tx, actor(c));
       const existing = await tx.query.users.findFirst({ where: eq(users.id, id) });
       if (!existing) return "missing" as const;
+      const [branchMember] = await tx.select({id:branchMemberships.id}).from(branchMemberships).where(eq(branchMemberships.userId,id)).limit(1);
+      if (branchMember) return "missing" as const;
       if (input.data.email && normalizeEmail(input.data.email) !== normalizeEmail(existing.email)) {
         const [membership] = await tx.select({ id: branchMemberships.id }).from(branchMemberships).where(eq(branchMemberships.userId, id)).limit(1);
         if (membership) throw new HTTPException(409, { message: "Branch account email changes require a verified transfer." });
@@ -112,6 +146,9 @@ app.post("/admin/users/:id/reset-password", async c => {
   if (!id || !input.success) return c.json({ message: "A temporary password of at least 12 characters is required" }, 422);
   if (id === actor(c).id) return c.json({ message: "Use change password for your own account" }, 409);
   const changed = await db.transaction(async tx => {
+    await requireLiveAdmin(tx, actor(c));
+    const [branchMember] = await tx.select({id:branchMemberships.id}).from(branchMemberships).where(eq(branchMemberships.userId,id)).limit(1);
+    if (branchMember) return null;
     const [updated] = await tx.update(users).set({ password: hashSync(input.data.password, genSaltSync(10)), mustChangePassword: true, passwordExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), tokenVersion: sql`${users.tokenVersion} + 1` }).where(eq(users.id, id)).returning({ id: users.id });
     if (updated) await tx.insert(adminAudit).values(audit(actor(c).id, "user.password_reset", `user:${id}`));
     return updated;
@@ -134,9 +171,10 @@ app.post("/admin/services", async c => {
   const ownerId = requestedOwner ?? actor(c).id;
   try {
     const created = await db.transaction(async tx => {
+      await requireLiveAdmin(tx, actor(c));
       const owner = await tx.query.users.findFirst({ where: eq(users.id, ownerId) });
       if (!owner) throw new HTTPException(404, { message: "Account not found" });
-      const duplicate = values.active === false ? null : await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.ownerId, ownerId), eq(laundryCategories.active, true), sql`lower(trim(${laundryCategories.name})) = lower(trim(${values.name}))`) });
+      const duplicate = values.active === false ? null : await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.ownerId, ownerId), isNull(laundryCategories.branchId), eq(laundryCategories.active, true), sql`lower(trim(${laundryCategories.name})) = lower(trim(${values.name}))`) });
       if (duplicate) throw new HTTPException(409, { message: "A service with this name already exists" });
       const [item] = await tx.insert(laundryCategories).values({ ...values, ownerId }).returning();
       await tx.insert(adminAudit).values(audit(actor(c).id, "service.created", `service:${item.id}`, { ...values, ownerId }));
@@ -155,12 +193,13 @@ app.patch("/admin/services/:id", async c => {
   if (!id || !input.success || !Object.keys(input.data).length) return c.json({ message: "Invalid service changes" }, 422);
   try {
     const result = await db.transaction(async tx => {
+      await requireLiveAdmin(tx, actor(c));
       const before = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.id, id), isNull(laundryCategories.branchId)) });
       if (!before) return null;
       if (before.ownerId === null) throw new HTTPException(409, { message: "This legacy service needs an identified owner before it can be edited" });
       if ((input.data.active ?? before.active) && (input.data.name || input.data.active === true)) {
         const targetName = input.data.name ?? before.name;
-        const duplicate = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.ownerId, before.ownerId), eq(laundryCategories.active, true), ne(laundryCategories.id, id), sql`lower(trim(${laundryCategories.name})) = lower(trim(${targetName}))`) });
+        const duplicate = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.ownerId, before.ownerId), isNull(laundryCategories.branchId), eq(laundryCategories.active, true), ne(laundryCategories.id, id), sql`lower(trim(${laundryCategories.name})) = lower(trim(${targetName}))`) });
         if (duplicate) throw new HTTPException(409, { message: "A service with this name already exists" });
       }
       const [updated] = await tx.update(laundryCategories).set(input.data).where(and(eq(laundryCategories.id, id), isNull(laundryCategories.branchId))).returning();
@@ -217,17 +256,17 @@ app.get("/admin/orders", async c => {
 
 app.get("/admin/orders/:id", async c => {
   const id = idOf(c.req.param("id"));
-  const found = await db.query.order.findFirst({ where: and(eq(order.id, id), isNull(order.branchId)), columns: { trackingToken: false }, with: { laundryItems: true, payments: true, logs: true, images: true } });
-  if (!found) return c.json({ message: "Order not found" }, 404);
-  // Historical lines may refer to a service that has since been assigned to a
-  // branch. Retain the line snapshots without exposing that service's current
-  // catalog record to the legacy administrator.
-  const serviceIds = [...new Set(found.laundryItems.map(item => item.laundryCategoryId))];
-  const services = serviceIds.length ? await db.select().from(laundryCategories).where(and(inArray(laundryCategories.id, serviceIds), isNull(laundryCategories.branchId))) : [];
-  const servicesById = new Map(services.map(service => [service.id, service]));
-  const laundryItems = found.laundryItems.map(item => ({ ...item, laundryCategory: servicesById.get(item.laundryCategoryId) ?? null }));
-  const messages = await db.select({ id: message.id, status: message.status, templateName: message.templateName, createdAt: message.createdAt, updatedAt: message.updatedAt }).from(message).where(eq(message.orderId, id));
-  return c.json({ ...found, laundryItems, messages });
+  const result = await db.transaction(async tx => {
+    const found = await tx.query.order.findFirst({ where: and(eq(order.id, id), isNull(order.branchId)), columns: { trackingToken: false }, with: { laundryItems: true, payments: true, logs: true, images: true } });
+    if (!found) return null;
+    const serviceIds = [...new Set(found.laundryItems.map(item => item.laundryCategoryId))];
+    const services = serviceIds.length ? await tx.select().from(laundryCategories).where(and(inArray(laundryCategories.id, serviceIds), isNull(laundryCategories.branchId))) : [];
+    const servicesById = new Map(services.map(service => [service.id, service]));
+    const laundryItems = found.laundryItems.map(item => ({ ...item, laundryCategory: servicesById.get(item.laundryCategoryId) ?? null }));
+    const messages = await tx.select({ id: message.id, status: message.status, templateName: message.templateName, createdAt: message.createdAt, updatedAt: message.updatedAt }).from(message).where(eq(message.orderId, id));
+    return { ...found, laundryItems, messages };
+  });
+  return result ? c.json(result) : c.json({ message: "Order not found" }, 404);
 });
 
 app.get("/admin/messages", async c => {
@@ -240,6 +279,7 @@ app.post("/admin/messages/:id/retry", async c => {
   const id = idOf(c.req.param("id"));
   if (!id) return c.json({ message: "Invalid notification" }, 422);
   const retried = await db.transaction(async tx => {
+    await requireLiveAdmin(tx, actor(c));
     const [row] = await tx.select({ message }).from(message).innerJoin(order, eq(message.orderId, order.id)).where(and(eq(message.id, id), eq(message.status, "failed"), isNull(order.branchId)));
     if (!row || !(await messagePermitted(tx, row.message))) return null;
     const [updated] = await tx.update(message).set({ status: "pending" }).where(and(eq(message.id, id), eq(message.status, "failed"))).returning({ id: message.id });
@@ -263,10 +303,11 @@ app.get("/admin/customers", async c => {
 app.get("/admin/audit", async c => c.json(await db.select().from(adminAudit).where(and(
   sql`substr(${adminAudit.action},1,7) <> 'branch_'`,
   sql`CASE
+    WHEN ${adminAudit.target} LIKE 'user:%' AND ${adminAudit.action} = 'platform_admin.revoked' THEN 1
     WHEN ${adminAudit.target} LIKE 'service:%' THEN EXISTS (SELECT 1 FROM ${laundryCategories} s WHERE 'service:' || s.id = ${adminAudit.target} AND s.branch_id IS NULL)
     WHEN ${adminAudit.target} LIKE 'order:%' THEN EXISTS (SELECT 1 FROM ${order} o WHERE 'order:' || o.id = ${adminAudit.target} AND o.branch_id IS NULL)
     WHEN ${adminAudit.target} LIKE 'message:%' THEN EXISTS (SELECT 1 FROM ${message} m JOIN ${order} o ON o.id = m.order_id WHERE 'message:' || m.id = ${adminAudit.target} AND o.branch_id IS NULL)
-    WHEN ${adminAudit.target} LIKE 'user:%' AND ${adminAudit.action} IN ('user.created','user.updated','user.password_reset','password.changed','password.recovered') THEN 1
+    WHEN ${adminAudit.target} LIKE 'user:%' AND ${adminAudit.action} IN ('user.created','user.updated','user.password_reset','password.changed','password.recovered') THEN NOT EXISTS (SELECT 1 FROM ${branchMemberships} m WHERE 'user:' || m.user_id = ${adminAudit.target})
     ELSE 0 END`,
 )).orderBy(desc(adminAudit.id)).limit(200)));
 

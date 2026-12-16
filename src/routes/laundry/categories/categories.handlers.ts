@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 import * as HttpStatusPhrases from "stoker/http-status-phrases";
@@ -15,7 +15,7 @@ import type { CreateRoute, GetOneRoute, ListRoute, PatchRoute, RemoveRoute } fro
 
 export const list: AppRouteHandler<ListRoute> = async (c) => {
   const ownerId = (c.get("user") as unknown as { id: number }).id;
-  const categories = await db.query.laundryCategories.findMany({ where: and(eq(laundryCategories.ownerId, ownerId), eq(laundryCategories.active, true)) });
+  const categories = await db.query.laundryCategories.findMany({ where: and(eq(laundryCategories.ownerId, ownerId), isNull(laundryCategories.branchId), eq(laundryCategories.active, true)) });
   return c.json(categories, HttpStatusCodes.OK);
 };
 
@@ -25,7 +25,7 @@ export const create: AppRouteHandler<CreateRoute> = async (c) => {
   //   Check if category exists
   const existingCategory = await db.query.laundryCategories.findFirst({
     where(fields) {
-      return and(eq(fields.ownerId, ownerId), eq(fields.active, true), sql`lower(trim(${fields.name})) = lower(trim(${category.name}))`);
+      return and(eq(fields.ownerId, ownerId), isNull(fields.branchId), eq(fields.active, true), sql`lower(trim(${fields.name})) = lower(trim(${category.name}))`);
     },
   });
 
@@ -57,7 +57,7 @@ export const getOne: AppRouteHandler<GetOneRoute> = async (c) => {
   const ownerId = (c.get("user") as unknown as { id: number }).id;
   const category = await db.query.laundryCategories.findFirst({
     where(fields, operators) {
-      return and(operators.eq(fields.id, id), operators.eq(fields.ownerId, ownerId));
+      return and(operators.eq(fields.id, id), operators.eq(fields.ownerId, ownerId), isNull(fields.branchId));
     },
   });
 
@@ -99,13 +99,13 @@ export const patch: AppRouteHandler<PatchRoute> = async (c) => {
 
   try {
   const [category] = await db.transaction(async (tx) => {
-    const before = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId)) });
+    const before = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId), isNull(laundryCategories.branchId)) });
     if (!before) return [];
     if (updates.name && before.active) {
-      const duplicate = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.ownerId, ownerId), eq(laundryCategories.active, true), ne(laundryCategories.id, id), sql`lower(trim(${laundryCategories.name})) = lower(trim(${updates.name}))`) });
+      const duplicate = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.ownerId, ownerId), isNull(laundryCategories.branchId), eq(laundryCategories.active, true), ne(laundryCategories.id, id), sql`lower(trim(${laundryCategories.name})) = lower(trim(${updates.name}))`) });
       if (duplicate) throw new HTTPException(409, { message: "A service with this name already exists" });
     }
-    const rows = await tx.update(laundryCategories).set(updates).where(and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId))).returning();
+    const rows = await tx.update(laundryCategories).set(updates).where(and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId), isNull(laundryCategories.branchId))).returning();
     const user = c.get("user") as unknown as { id: number } | undefined;
     if (before && user) await tx.insert(adminAudit).values({ actorId: user.id, action: "service.updated", target: `service:${id}`, details: JSON.stringify({ before, after: updates }) });
     return rows;
@@ -131,7 +131,7 @@ export const remove: AppRouteHandler<RemoveRoute> = async (c) => {
   const { id } = c.req.valid("param");
   const ownerId = (c.get("user") as unknown as { id: number }).id;
   const result = await db.transaction(async (tx) => {
-    const result = await tx.update(laundryCategories).set({ active: false }).where(and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId)));
+    const result = await tx.update(laundryCategories).set({ active: false }).where(and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId), isNull(laundryCategories.branchId)));
     const user = c.get("user") as unknown as { id: number } | undefined;
     if (result.rowsAffected && user) await tx.insert(adminAudit).values({ actorId: user.id, action: "service.disabled", target: `service:${id}` });
     return result;

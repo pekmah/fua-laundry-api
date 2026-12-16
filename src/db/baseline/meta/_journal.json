@@ -162,6 +162,20 @@
       "when": 1797432400393,
       "tag": "0022_branch_notification_claim",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1797433358421,
+      "tag": "0023_legacy_scope_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1797433942834,
+      "tag": "0024_assignment_quarantine",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,6 @@
-import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gte, isNull, lte, sql } from "drizzle-orm";
+import type { Client } from "@libsql/client";
+import { drizzle } from "drizzle-orm/libsql";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 
 import type { AppRouteHandler } from "@/lib/types";
@@ -20,8 +22,13 @@ import type { Create, GetOne, GetPublic, GetReport, List, ListLaundryItems, List
 
 // Legacy rows have no historical price. Keep it null instead of substituting
 // today's price, which could misstate what was charged at the time.
-function historicalItems<T extends { laundryItems: Array<any> }>(value: T): T {
-  return { ...value, laundryItems: value.laundryItems.map(item => ({ ...item, laundryCategory: item.laundryCategory && { ...item.laundryCategory, name: item.serviceName ?? item.laundryCategory.name, unit: item.serviceUnit ?? item.laundryCategory.unit, unitPrice: item.unitPrice } })) };
+function historicalItems<T extends { laundryItems: Array<any> }>(value: T, userId: number): T {
+  return { ...value, laundryItems: value.laundryItems.map(item => {
+    const category = item.laundryCategory;
+    if (!category) return { ...item, laundryCategory: null };
+    if (category.branchId !== null || category.ownerId !== userId) return { ...item, laundryCategory: { id: item.laundryCategoryId, name: item.serviceName ?? "Service unavailable", unit: item.serviceUnit ?? "item", unitPrice: item.unitPrice } };
+    return { ...item, laundryCategory: { ...category, name: item.serviceName ?? category.name, unit: item.serviceUnit ?? category.unit, unitPrice: item.unitPrice } };
+  }) };
 }
 function requestKey(c: any, operation: string, payload: unknown) {
   const key = c.req.header("Idempotency-Key");
@@ -63,13 +70,13 @@ export const create: AppRouteHandler<Create> = async (c) => {
       const previous = await tx.query.idempotency.findFirst({ where: eq(idempotency.id, key.id) });
       if (previous) {
         if (previous.requestHash !== key.requestHash) throw new HTTPException(409, { message: "This request was already used for different order details. Check your orders before retrying." });
-        const existing = await tx.query.order.findFirst({ where: and(eq(order.id, previous.resourceId), eq(order.ownerId, owner(c))) });
+        const existing = await tx.query.order.findFirst({ where: and(eq(order.id, previous.resourceId), eq(order.ownerId, owner(c)), isNull(order.branchId)) });
         if (!existing) throw new HTTPException(409, { message: "Previous order could not be found" });
         return existing;
       }
     }
     const userId = (c.get("user") as unknown as { id: number }).id;
-    const categories = await Promise.all(laundryItems.map(item => tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.id, item.laundryCategoryId), eq(laundryCategories.ownerId, userId)) })));
+    const categories = await Promise.all(laundryItems.map(item => tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.id, item.laundryCategoryId), eq(laundryCategories.ownerId, userId), isNull(laundryCategories.branchId)) })));
     if (categories.some(category => !category || !category.active)) throw new HTTPException(400, { message: "A selected service is unavailable. Refresh and try again." });
     if (laundryItems.some((item, index) => item.expectedUnitPrice !== undefined && item.expectedUnitPrice !== categories[index]!.unitPrice)) throw new HTTPException(400, { message: "A service price changed. Refresh and review your order." });
     const calculatedTotal = laundryItems.reduce((sum, item, index) => sum + item.quantity * categories[index]!.unitPrice, 0);
@@ -92,7 +99,7 @@ export const create: AppRouteHandler<Create> = async (c) => {
 
   // Refetch the order with related data to return
   const orderWithDetails = await db.query.order.findFirst({
-    where: eq(order.id, _order.id),
+    where: and(eq(order.id, _order.id), eq(order.ownerId, owner(c)), isNull(order.branchId)),
     with: {
       laundryItems: {
         with: {
@@ -106,10 +113,10 @@ export const create: AppRouteHandler<Create> = async (c) => {
   });
 
   if (!orderWithDetails) {
-    return c.json({ message: "Order not found.", data: _order }, HttpStatusCodes.CREATED);
+    throw new HTTPException(409, { message: "The order is no longer available in this account." });
   }
 
-  return c.json({ message: "Order created successfuly!", data: historicalItems(orderWithDetails) }, HttpStatusCodes.CREATED);
+  return c.json({ message: "Order created successfuly!", data: historicalItems(orderWithDetails, owner(c)) }, HttpStatusCodes.CREATED);
 };
 
 export const makePayment: AppRouteHandler<MakePayment> = async (c) => {
@@ -123,12 +130,12 @@ export const makePayment: AppRouteHandler<MakePayment> = async (c) => {
       if (previous) {
         if (previous.requestHash !== key.requestHash) throw new HTTPException(409, { message: "This request was already used for different payment details. Check the order before retrying." });
         const existing = await tx.query.payment.findFirst({ where: eq(payment.id, previous.resourceId), with: { order: true } });
-        if (!existing || existing.order?.ownerId !== owner(c) || existing.order.orderNumber !== id) throw new HTTPException(409, { message: "Previous payment could not be found" });
+        if (!existing || existing.order?.ownerId !== owner(c) || existing.order.branchId !== null || existing.order.orderNumber !== id) throw new HTTPException(409, { message: "Previous payment could not be found" });
         return { payment: existing };
       }
     }
     const existingOrder = await tx.query.order.findFirst({
-      where: and(eq(order.orderNumber, id), eq(order.ownerId, owner(c))),
+      where: and(eq(order.orderNumber, id), eq(order.ownerId, owner(c)), isNull(order.branchId)),
     });
     if (!existingOrder) return { error: "not_found" as const };
 
@@ -143,7 +150,7 @@ export const makePayment: AppRouteHandler<MakePayment> = async (c) => {
     const [inserted] = await tx.insert(payment).values({ ...data, orderId: existingOrder.id }).returning();
     if (key) await tx.insert(idempotency).values({ ...key, resourceId: inserted.id });
     if (existingPayments.length === 0 && existingOrder.status === ORDER_STAGES[1]) {
-      await tx.update(order).set({ status: ORDER_STAGES[2] }).where(eq(order.id, existingOrder.id));
+      await tx.update(order).set({ status: ORDER_STAGES[2] }).where(and(eq(order.id, existingOrder.id), eq(order.ownerId, owner(c)), isNull(order.branchId)));
       const [processingLog] = await tx.insert(log).values({
         orderId: existingOrder.id,
         stage: ORDER_STAGES[2],
@@ -162,7 +169,7 @@ export const makePayment: AppRouteHandler<MakePayment> = async (c) => {
 
 export const list: AppRouteHandler<List> = async (c) => {
   const orders = await db.query.order.findMany({
-    where: eq(order.ownerId, owner(c)),
+    where: and(eq(order.ownerId, owner(c)), isNull(order.branchId)),
     with: {
       laundryItems: {
         with: {
@@ -178,34 +185,34 @@ export const list: AppRouteHandler<List> = async (c) => {
     },
   });
 
-  return c.json(orders.map(historicalItems), HttpStatusCodes.OK);
+  return c.json(orders.map(value => historicalItems(value, owner(c))), HttpStatusCodes.OK);
 };
 
 export const listLaundryItems: AppRouteHandler<ListLaundryItems> = async (c) => {
   const { id } = c.req.valid("param");
 
-  if (!await db.query.order.findFirst({ where: and(eq(order.id, id), eq(order.ownerId, owner(c))) })) throw new HTTPException(404, { message: "Order not found." });
+  if (!await db.query.order.findFirst({ where: and(eq(order.id, id), eq(order.ownerId, owner(c)), isNull(order.branchId)) })) throw new HTTPException(404, { message: "Order not found." });
 
   const currentOrderItems = await db.query.laundryItem.findMany({
     where(fields, operators) {
-      return operators.eq(fields.orderId, id);
+      return and(operators.eq(fields.orderId, id), exists(db.select({ id: order.id }).from(order).where(and(eq(order.id, fields.orderId), eq(order.ownerId, owner(c)), isNull(order.branchId)))));
     },
     with: {
       laundryCategory: true,
     },
   });
 
-  return c.json(historicalItems({ laundryItems: currentOrderItems }).laundryItems, HttpStatusCodes.OK);
+  return c.json(historicalItems({ laundryItems: currentOrderItems }, owner(c)).laundryItems, HttpStatusCodes.OK);
 };
 
 export const listPayments: AppRouteHandler<ListPayments> = async (c) => {
   const { id } = c.req.valid("param");
 
-  if (!await db.query.order.findFirst({ where: and(eq(order.id, id), eq(order.ownerId, owner(c))) })) throw new HTTPException(404, { message: "Order not found." });
+  if (!await db.query.order.findFirst({ where: and(eq(order.id, id), eq(order.ownerId, owner(c)), isNull(order.branchId)) })) throw new HTTPException(404, { message: "Order not found." });
 
   const currentOrderPayments = await db.query.payment.findMany({
     where(fields, operators) {
-      return operators.eq(fields.orderId, id);
+      return and(operators.eq(fields.orderId, id), exists(db.select({ id: order.id }).from(order).where(and(eq(order.id, fields.orderId), eq(order.ownerId, owner(c)), isNull(order.branchId)))));
     },
   });
 
@@ -216,7 +223,7 @@ export const getOne: AppRouteHandler<GetOne> = async (c) => {
   const { id } = c.req.valid("param");
 
   const orderExists = await db.query.order.findFirst({
-    where: and(eq(order.orderNumber, id), eq(order.ownerId, owner(c))),
+    where: and(eq(order.orderNumber, id), eq(order.ownerId, owner(c)), isNull(order.branchId)),
     with: {
       laundryItems: {
         with: {
@@ -238,24 +245,27 @@ export const getOne: AppRouteHandler<GetOne> = async (c) => {
     );
   }
 
-  return c.json(historicalItems(orderExists), HttpStatusCodes.OK);
+  return c.json(historicalItems(orderExists, owner(c)), HttpStatusCodes.OK);
 };
 
 export const getPublic: AppRouteHandler<GetPublic> = async (c) => {
   const { "x-tracking-token": token } = c.req.valid("header");
-  const found = await db.query.order.findFirst({
-    where: eq(order.trackingToken, token),
-    with: { laundryItems: { with: { laundryCategory: true } }, payments: true, logs: true, images: true },
-  });
   c.header("Cache-Control", "no-store");
-  if (!found || found.branchId !== null) return c.json({ message: "Order not found." }, HttpStatusCodes.NOT_FOUND);
-  const [settings] = await db.select().from(customerTracking).where(eq(customerTracking.orderId, found.id));
-  // Older account-owned orders may predate tracking settings.
-  if (settings && !settings.linkActive) return c.json({ message: "Order not found." }, HttpStatusCodes.NOT_FOUND);
-  const events = (settings?.showMilestones ?? true) ? found.logs.filter(entry => customerMilestones[entry.stage]).map(entry => ({ stage: entry.stage, description: customerMilestones[entry.stage], createdAt: entry.createdAt })) : [];
-  const updates = settings?.showEstimate ? await db.select().from(customerUpdates).where(and(eq(customerUpdates.orderId, found.id), eq(customerUpdates.kind, "estimate"))).orderBy(desc(customerUpdates.id)).limit(1) : [];
-  const paid = found.payments.reduce((sum, item) => sum + item.amount, 0);
-  return c.json({ orderNumber: found.orderNumber, createdAt: (settings?.showMilestones ?? true) ? found.createdAt : null, milestones: events, pickupEstimate: updates[0]?.estimateAt ?? null, paymentSummary: settings?.showPayments ? { amountDue: found.paymentAmount, paid, balance: Math.max(0, found.paymentAmount - paid) } : null }, HttpStatusCodes.OK);
+  const raw = await db.$client.transaction("read");
+  try {
+    const tx = drizzle(raw as unknown as Client);
+    const [found] = await tx.select().from(order).where(and(eq(order.trackingToken, token), isNull(order.branchId)));
+    if (!found) { await raw.commit(); return c.json({ message: "Order not found." }, HttpStatusCodes.NOT_FOUND); }
+    const [settings] = await tx.select().from(customerTracking).where(eq(customerTracking.orderId, found.id));
+    if (settings && !settings.linkActive) { await raw.commit(); return c.json({ message: "Order not found." }, HttpStatusCodes.NOT_FOUND); }
+    const logs = (settings?.showMilestones ?? true) ? await tx.select().from(log).where(eq(log.orderId, found.id)) : [];
+    const events = logs.filter(entry => customerMilestones[entry.stage]).map(entry => ({ stage: entry.stage, description: customerMilestones[entry.stage], createdAt: entry.createdAt }));
+    const updates = settings?.showEstimate ? await tx.select().from(customerUpdates).where(and(eq(customerUpdates.orderId, found.id), eq(customerUpdates.kind, "estimate"))).orderBy(desc(customerUpdates.id)).limit(1) : [];
+    const payments = settings?.showPayments ? await tx.select().from(payment).where(eq(payment.orderId, found.id)) : [];
+    const paid = payments.reduce((sum, item) => sum + item.amount, 0);
+    await raw.commit();
+    return c.json({ orderNumber: found.orderNumber, createdAt: (settings?.showMilestones ?? true) ? found.createdAt : null, milestones: events, pickupEstimate: updates[0]?.estimateAt ?? null, paymentSummary: settings?.showPayments ? { amountDue: found.paymentAmount, paid, balance: Math.max(0, found.paymentAmount - paid) } : null }, HttpStatusCodes.OK);
+  } catch (error) { try { await raw.rollback(); } catch {} throw error; } finally { raw.close(); }
 };
 
 // report
@@ -264,7 +274,7 @@ export const getReport: AppRouteHandler<GetReport> = async (c) => {
 
   const offset = (page - 1) * limit;
 
-  const whereConditions = [eq(order.ownerId, owner(c))];
+  const whereConditions = [eq(order.ownerId, owner(c)), isNull(order.branchId)];
 
   // validate from and to dates overlapping
   if (from && to) {
@@ -344,7 +354,7 @@ export const updateStatus: AppRouteHandler<UpdateStatus> = async (c) => {
   const { status } = c.req.valid("json");
 
   const result = await db.transaction(async (tx) => {
-    const existing = await tx.query.order.findFirst({ where: and(eq(order.orderNumber, id), eq(order.ownerId, owner(c))) });
+    const existing = await tx.query.order.findFirst({ where: and(eq(order.orderNumber, id), eq(order.ownerId, owner(c)), isNull(order.branchId)) });
     if (!existing) return { error: "not_found" as const };
     if (existing.status === status) return { updated: existing };
     if (status === "completed" && !["created", "processing"].includes(existing.status)) return { error: "invalid_stage" as const };
@@ -354,7 +364,7 @@ export const updateStatus: AppRouteHandler<UpdateStatus> = async (c) => {
       const payments = await tx.query.payment.findMany({ where: eq(payment.orderId, existing.id) });
       if (payments.reduce((sum, item) => sum + item.amount, 0) < existing.paymentAmount) return { error: "unpaid" as const };
     }
-    const [updated] = await tx.update(order).set({ status }).where(eq(order.id, existing.id)).returning();
+    const [updated] = await tx.update(order).set({ status }).where(and(eq(order.id, existing.id), eq(order.ownerId, owner(c)), isNull(order.branchId))).returning();
     const description = status === "completed" ? "Order completed and ready for pickup." : "Order collected by customer.";
     const [statusLog] = await tx.insert(log).values({ orderId: existing.id, stage: status, description }).returning();
     const phone = validatePhoneNumber(existing.customerPhone);
