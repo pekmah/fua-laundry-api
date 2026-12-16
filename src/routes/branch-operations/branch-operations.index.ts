@@ -20,6 +20,7 @@ import { generateOrderId, validatePhoneNumber } from "@/lib/utils";
 import { packingReadiness } from "@/routes/tracked-units/packing-readiness";
 import type { AppBindings } from "@/lib/types";
 import branchTracking, { scanDTO, trackingOperation } from "./branch-tracking";
+import branchScheduling, { branchSchedulingOperation } from "./branch-scheduling";
 import { unitScans, unitLabelPrintRequests, unitLabels, trackedUnits } from "@/db/schema/tracked-units";
 
 // Intentionally not mounted in app.ts. These operations are a development slice,
@@ -59,7 +60,7 @@ const orderInput = z.object({
     expectedUnitPrice: z.number().int().nonnegative().safe(),
   }).strict()).min(1).max(100),
 }).strict();
-const orderRecoveryInput = z.object({ kind: z.enum(["order", "service_create", "payment", "order_status", "tracking"]).default("order"), key: z.string().regex(idempotencyKeyPattern), orderId: z.number().int().positive().safe().optional() }).strict().superRefine((value, ctx) => {
+const orderRecoveryInput = z.object({ kind: z.enum(["order", "service_create", "payment", "order_status", "tracking", "scheduling"]).default("order"), key: z.string().regex(idempotencyKeyPattern), orderId: z.number().int().positive().safe().optional() }).strict().superRefine((value, ctx) => {
   const needsOrder = value.kind === "payment" || value.kind === "order_status" || value.kind === "tracking";
   if (needsOrder !== (value.orderId !== undefined)) ctx.addIssue({ code: "custom", message: "A valid order is required for this operation." });
 });
@@ -300,9 +301,9 @@ app.post("/branches/:branchId/orders/:orderId/status", async c => {
 app.post("/branches/:branchId/operations/resolve", async c => {
   const input = orderRecoveryInput.safeParse(await c.req.json().catch(() => null));
   if (!input.success) throw new HTTPException(422, { message: "Invalid operation details." });
-  const permission: BranchPermission = input.data.kind === "order" ? "orders:create" : input.data.kind === "service_create" ? "services:write" : input.data.kind === "payment" ? "payments:write" : "orders:status";
+  const permission: BranchPermission = input.data.kind === "order" ? "orders:create" : input.data.kind === "service_create" ? "services:write" : input.data.kind === "payment" ? "payments:write" : input.data.kind === "scheduling" ? "scheduling:write" : "orders:status";
   const access = await accessFor(c, permission);
-  const operation = input.data.kind === "order" ? orderOperation(access.branchId) : input.data.kind === "service_create" ? `branch:${access.branchId}:service:create:new` : input.data.kind === "payment" ? paymentOperation(access.branchId, input.data.orderId!) : input.data.kind === "tracking" ? trackingOperation(access.branchId, input.data.orderId!) : statusOperation(access.branchId, input.data.orderId!);
+  const operation = input.data.kind === "order" ? orderOperation(access.branchId) : input.data.kind === "service_create" ? `branch:${access.branchId}:service:create:new` : input.data.kind === "payment" ? paymentOperation(access.branchId, input.data.orderId!) : input.data.kind === "tracking" ? trackingOperation(access.branchId, input.data.orderId!) : input.data.kind === "scheduling" ? branchSchedulingOperation(access.branchId) : statusOperation(access.branchId, input.data.orderId!);
   const requestId = scopedOperationId(access.actorId, operation, input.data.key);
   const result = await db.transaction(async tx => {
     const [allowed] = await tx.select({ id: branches.id }).from(branches).where(and(eq(branches.id, access.branchId), branchAccessStillAllowed(access))).limit(1);
@@ -319,6 +320,7 @@ app.post("/branches/:branchId/operations/resolve", async c => {
       // must not leave a committed attempt blocking all future branch work.
       if (!target) return { state: "committed_unavailable" as const };
     }
+    if (input.data.kind === "scheduling") return prior.resourceId === access.branchId ? { state: "committed" as const } : { state: "committed_unavailable" as const };
     if (input.data.kind === "service_create") {
       const [found] = await tx.select({ serviceId: laundryCategories.id }).from(laundryCategories).where(and(eq(laundryCategories.id, prior.resourceId), eq(laundryCategories.branchId, access.branchId))).limit(1);
       return found ? { state: "committed" as const, ...found } : { state: "committed_unavailable" as const };
@@ -436,4 +438,5 @@ app.get("/branches/:branchId/orders/:orderId", async c => {
 });
 
 app.route("/", branchTracking);
+app.route("/", branchScheduling);
 export default app;

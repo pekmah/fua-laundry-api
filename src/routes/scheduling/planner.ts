@@ -21,7 +21,7 @@ export function planLoads(machines: Machine[], work: Work[], now: number, priori
     let grams = first.weightGrams;
     for (let i = 0; i < pending.length;) {
       const candidate = pending[i];
-      if (candidate.programme === first.programme && candidate.durationMinutes === first.durationMinutes && grams + candidate.weightGrams <= machine.capacityGrams) {
+      if (members.length < 200 && candidate.programme === first.programme && candidate.durationMinutes === first.durationMinutes && grams + candidate.weightGrams <= machine.capacityGrams) {
         members.push(candidate); grams += candidate.weightGrams; pending.splice(i, 1);
       } else i++;
     }

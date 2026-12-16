@@ -33,7 +33,7 @@ async function owned(tx: any, unitId: number, userId: number) {
   const [row] = await tx.select({ unit: trackedUnits, order }).from(trackedUnits)
     .innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id))
     .innerJoin(order, eq(laundryItem.orderId, order.id))
-    .where(and(eq(trackedUnits.id, unitId), eq(order.ownerId, userId)));
+    .where(and(eq(trackedUnits.id, unitId), eq(order.ownerId, userId), isNull(order.branchId)));
   return row;
 }
 

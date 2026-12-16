@@ -39,7 +39,7 @@ async function ownedUnit(tx: any, unitId: number, userId: number) {
     .from(trackedUnits)
     .innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id))
     .innerJoin(order, eq(laundryItem.orderId, order.id))
-    .where(and(eq(trackedUnits.id, unitId), eq(order.ownerId, userId)));
+    .where(and(eq(trackedUnits.id, unitId), eq(order.ownerId, userId), isNull(order.branchId)));
   return row;
 }
 
@@ -61,7 +61,7 @@ app.post("/orders/:orderNumber/tracked-units", async c => {
     }
     const [item] = await tx.select({ item: laundryItem, order }).from(laundryItem)
       .innerJoin(order, eq(laundryItem.orderId, order.id))
-      .where(and(eq(laundryItem.id, input.data.laundryItemId), eq(order.orderNumber, orderNumber), eq(order.ownerId, actor(c))));
+      .where(and(eq(laundryItem.id, input.data.laundryItemId), eq(order.orderNumber, orderNumber), eq(order.ownerId, actor(c)), isNull(order.branchId)));
     if (!item) throw new HTTPException(404, { message: "Order item not found." });
     if (!["created", "processing"].includes(item.order.status)) throw new HTTPException(409, { message: "This order can no longer receive tracked units." });
     const existing = await tx.select({ coveredQuantity: trackedUnits.coveredQuantity }).from(trackedUnits).where(eq(trackedUnits.laundryItemId, item.item.id));
@@ -83,7 +83,7 @@ app.post("/orders/:orderNumber/tracked-units", async c => {
 
 app.get("/orders/:orderNumber/tracked-units", async c => {
   const [ownedOrder] = await db.select({ id: order.id }).from(order)
-    .where(and(eq(order.orderNumber, c.req.param("orderNumber")), eq(order.ownerId, actor(c))));
+    .where(and(eq(order.orderNumber, c.req.param("orderNumber")), eq(order.ownerId, actor(c)), isNull(order.branchId)));
   if (!ownedOrder) return c.json({ message: "Order not found." }, 404);
   const rows = await db.select({ unit: trackedUnits, labelCode: unitLabels.code })
     .from(trackedUnits)
@@ -100,7 +100,7 @@ app.get("/unit-labels/:code", async c => {
     .innerJoin(trackedUnits, eq(unitLabels.trackedUnitId, trackedUnits.id))
     .innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id))
     .innerJoin(order, eq(laundryItem.orderId, order.id))
-    .where(and(eq(unitLabels.code, c.req.param("code")), isNull(unitLabels.retiredAt), eq(order.ownerId, actor(c))));
+    .where(and(eq(unitLabels.code, c.req.param("code")), isNull(unitLabels.retiredAt), eq(order.ownerId, actor(c)), isNull(order.branchId)));
   if (!row) return c.json({ message: "Active label not found." }, 404);
   return c.json({ ...row.unit, labelCode: row.label.code, orderNumber: row.orderNumber });
 });
@@ -161,7 +161,7 @@ app.post("/orders/:orderNumber/unit-scans", async c => {
   const orderNumber = c.req.param("orderNumber");
   const key = requestKey(c, `scan-unit:${orderNumber}`, input.data);
   const scan = await db.transaction(async tx => {
-    const [expected] = await tx.select().from(order).where(and(eq(order.orderNumber, orderNumber), eq(order.ownerId, actor(c))));
+    const [expected] = await tx.select().from(order).where(and(eq(order.orderNumber, orderNumber), eq(order.ownerId, actor(c)), isNull(order.branchId)));
     if (!expected) throw new HTTPException(404, { message: "Order not found." });
     const previous = await tx.query.idempotency.findFirst({ where: eq(idempotency.id, key.id) });
     if (previous) {
@@ -175,7 +175,7 @@ app.post("/orders/:orderNumber/unit-scans", async c => {
       .innerJoin(trackedUnits, eq(unitLabels.trackedUnitId, trackedUnits.id))
       .innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id))
       .innerJoin(order, eq(laundryItem.orderId, order.id))
-      .where(and(eq(unitLabels.code, input.data.code), eq(order.ownerId, actor(c))));
+      .where(and(eq(unitLabels.code, input.data.code), eq(order.ownerId, actor(c)), isNull(order.branchId)));
     let result: "accepted" | "foreign_order" | "retired_label" | "wrong_stage" | "unknown_label";
     if (!found) result = "unknown_label";
     else if (found.sourceOrderId !== expected.id) result = "foreign_order";
@@ -202,7 +202,7 @@ app.post("/orders/:orderNumber/unit-scans", async c => {
 });
 
 app.get("/orders/:orderNumber/packing-readiness", async c => {
-  const [expected] = await db.select({ id: order.id }).from(order).where(and(eq(order.orderNumber, c.req.param("orderNumber")), eq(order.ownerId, actor(c))));
+  const [expected] = await db.select({ id: order.id }).from(order).where(and(eq(order.orderNumber, c.req.param("orderNumber")), eq(order.ownerId, actor(c)), isNull(order.branchId)));
   if (!expected) return c.json({ message: "Order not found." }, 404);
   return c.json(await db.transaction(tx => packingReadiness(tx, expected.id)));
 });
@@ -212,7 +212,7 @@ app.post("/orders/:orderNumber/unit-scans/:scanId/resolve", async c => {
   const input = z.object({ reason: z.string().trim().min(5).max(500) }).strict().safeParse(await c.req.json().catch(() => null));
   if (!id.success || !input.success) return c.json({ message: "Enter a resolution of at least five characters." }, 422);
   const outcome = await db.transaction(async tx => {
-    const [expected] = await tx.select().from(order).where(and(eq(order.orderNumber, c.req.param("orderNumber")), eq(order.ownerId, actor(c))));
+    const [expected] = await tx.select().from(order).where(and(eq(order.orderNumber, c.req.param("orderNumber")), eq(order.ownerId, actor(c)), isNull(order.branchId)));
     if (!expected) return { error: "not_found" as const };
     const [scan] = await tx.select().from(unitScans).where(and(eq(unitScans.id, id.data), eq(unitScans.expectedOrderId, expected.id), eq(unitScans.checkpoint, "packing")));
     if (!scan || scan.result === "accepted") return { error: "not_found" as const };
@@ -229,7 +229,7 @@ app.post("/orders/:orderNumber/unit-scans/:scanId/resolve", async c => {
 
 app.get("/orders/:orderNumber/unit-scans", async c => {
   const [expected] = await db.select({ id: order.id }).from(order)
-    .where(and(eq(order.orderNumber, c.req.param("orderNumber")), eq(order.ownerId, actor(c))));
+    .where(and(eq(order.orderNumber, c.req.param("orderNumber")), eq(order.ownerId, actor(c)), isNull(order.branchId)));
   if (!expected) return c.json({ message: "Order not found." }, 404);
   const scans = await db.select({ scan: unitScans, resolution: scanResolutions }).from(unitScans).leftJoin(scanResolutions, eq(scanResolutions.scanId, unitScans.id)).where(eq(unitScans.expectedOrderId, expected.id)).orderBy(unitScans.id);
   return c.json(scans.map(({ scan: { scannedUnitId, ...scan }, resolution }) => ({ ...scan, trackedUnitId: scannedUnitId, resolution })));

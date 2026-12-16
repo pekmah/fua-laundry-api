@@ -41,6 +41,17 @@ it("groups only compatible work within capacity and compares priority rules", ()
   expect(planLoads([machine], work, now, "arrival").loads[0].units.map(u => u.unitId)).toEqual([1, 2]);
 });
 
+it("splits 201 compatible units into loads the start endpoint accepts", () => {
+  const now = 100000;
+  const machine = { id: 1, name: "A", programme: "cotton", capacityGrams: 1000, available: true, busyUntil: null };
+  const work = Array.from({ length: 201 }, (_, i) => ({ unitId: i + 1, orderId: i + 1, orderNumber: `O-${i + 1}`, reworkTaskId: null, programme: "cotton", weightGrams: 1, durationMinutes: 60, finishMinutes: 0, dueAt: now + 10000000, requestedAt: now }));
+  const plan = planLoads([machine], work, now);
+  expect(plan.loads.map(load => load.units.length)).toEqual([200, 1]);
+  expect(plan.loads[0].startAt).toBe(now);
+  expect(plan.loads[1].startAt).toBe(plan.loads[0].endAt);
+  expect(plan.unscheduled).toEqual([]);
+});
+
 it("replans for outages and rewash while preserving load and ownership boundaries", async () => {
   const now = Date.now();
   const makeUnit = async (number: string) => {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, isNull, desc, eq, inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import db from "@/db";
@@ -17,7 +17,7 @@ const settingsInput = z.object({ showMilestones: z.boolean(), showEstimate: z.bo
 const estimateInput = z.object({ forecastOrderId: z.number().int().positive(), reason: z.string().trim().min(5).max(500) }).strict();
 
 async function owned(tx: any, number: string, userId: number) {
-  const [found] = await tx.select().from(order).where(and(eq(order.orderNumber, number), eq(order.ownerId, userId)));
+  const [found] = await tx.select().from(order).where(and(eq(order.orderNumber, number), eq(order.ownerId, userId), isNull(order.branchId)));
   return found;
 }
 function keyFor(c: any, operation: string, payload: unknown) {
@@ -32,7 +32,7 @@ app.get("/orders/:orderNumber/tracking", async c => {
   if (!found) return c.json({ message: "Order not found." }, 404);
   const [settings] = await db.select().from(customerTracking).where(eq(customerTracking.orderId, found.id));
   const events = await db.select({ update: customerUpdates, milestone: log.stage, messageStatus: message.status }).from(customerUpdates).leftJoin(message, eq(customerUpdates.messageId, message.id)).leftJoin(log, eq(customerUpdates.sourceLogId, log.id)).where(eq(customerUpdates.orderId, found.id)).orderBy(desc(customerUpdates.id));
-  const [forecast] = await db.select({ id: scheduleForecastOrders.id, estimate: scheduleForecastOrders.dueEstimate, recordedAt: scheduleForecasts.recordedAt }).from(scheduleForecastOrders).innerJoin(scheduleForecasts, eq(scheduleForecastOrders.forecastId, scheduleForecasts.id)).where(and(eq(scheduleForecastOrders.orderId, found.id), eq(scheduleForecasts.ownerId, actor(c)))).orderBy(desc(scheduleForecasts.id)).limit(1);
+  const [forecast] = await db.select({ id: scheduleForecastOrders.id, estimate: scheduleForecastOrders.dueEstimate, recordedAt: scheduleForecasts.recordedAt }).from(scheduleForecastOrders).innerJoin(scheduleForecasts, eq(scheduleForecastOrders.forecastId, scheduleForecasts.id)).where(and(eq(scheduleForecastOrders.orderId, found.id), eq(scheduleForecasts.ownerId, actor(c)), isNull(scheduleForecasts.branchId))).orderBy(desc(scheduleForecasts.id)).limit(1);
   const config = settings ?? { ...defaults, orderId: found.id };
   c.header("Cache-Control", "no-store");
   return c.json({ settings: config, link: config.linkActive ? linkFor(found.trackingToken) : null, trackingConfigured: !!env.TRACKING_BASE_URL, events: events.map(row => ({ ...row, update: { ...row.update, reason: row.update.kind === "link_rotated" ? null : row.update.reason } })), forecast: forecast ?? null });
@@ -114,7 +114,7 @@ app.post("/orders/:orderNumber/tracking/publish-estimate", async c => {
       return saved;
     }
     if (!["created", "processing"].includes(found.status)) throw new HTTPException(409, { message: "This order is no longer awaiting pickup." });
-    const [forecast] = await tx.select({ id: scheduleForecastOrders.id, estimate: scheduleForecastOrders.dueEstimate }).from(scheduleForecastOrders).innerJoin(scheduleForecasts, eq(scheduleForecastOrders.forecastId, scheduleForecasts.id)).where(and(eq(scheduleForecastOrders.orderId, found.id), eq(scheduleForecasts.ownerId, actor(c)))).orderBy(desc(scheduleForecasts.id)).limit(1);
+    const [forecast] = await tx.select({ id: scheduleForecastOrders.id, estimate: scheduleForecastOrders.dueEstimate }).from(scheduleForecastOrders).innerJoin(scheduleForecasts, eq(scheduleForecastOrders.forecastId, scheduleForecasts.id)).where(and(eq(scheduleForecastOrders.orderId, found.id), eq(scheduleForecasts.ownerId, actor(c)), isNull(scheduleForecasts.branchId))).orderBy(desc(scheduleForecasts.id)).limit(1);
     if (!forecast || forecast.id !== input.data.forecastOrderId || !forecast.estimate) throw new HTTPException(409, { message: "The forecast changed or has no estimate. Save a new forecast and refresh." });
     const [settings] = await tx.select().from(customerTracking).where(eq(customerTracking.orderId, found.id));
     if (!settings?.showEstimate) throw new HTTPException(409, { message: "Enable pickup estimates in tracking settings first." });

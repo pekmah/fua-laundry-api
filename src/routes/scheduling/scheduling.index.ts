@@ -23,16 +23,20 @@ function requestKey(c: any, operation: string, payload: unknown) {
   return { id: scopedOperationId(actor(c), operation, key), requestHash: createHash("sha256").update(JSON.stringify(payload)).digest("hex") };
 }
 
-async function snapshot(tx: any, userId: number, now: number) {
-  const allMachines: any[] = await tx.select().from(machines).where(eq(machines.ownerId, userId));
-  const orders: any[] = await tx.select().from(order).where(and(eq(order.ownerId, userId), inArray(order.status, ["created", "processing"])));
-  const items: any[] = await tx.select({ id: laundryItem.id, orderId: laundryItem.orderId, quantity: laundryItem.quantity }).from(laundryItem).innerJoin(order, eq(laundryItem.orderId, order.id)).where(and(eq(order.ownerId, userId), inArray(order.status, ["created", "processing"])));
-  const units: any[] = await tx.select({ unit: trackedUnits, orderId: order.id, orderNumber: order.orderNumber }).from(trackedUnits).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(and(eq(order.ownerId, userId), inArray(order.status, ["created", "processing"])));
-  const requests: any[] = await tx.select({ request: scheduleRequests }).from(scheduleRequests).innerJoin(trackedUnits, eq(scheduleRequests.unitId, trackedUnits.id)).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(eq(order.ownerId, userId));
-  const tasks: any[] = await tx.select({ task: reworkTasks }).from(reworkTasks).innerJoin(trackedUnits, eq(reworkTasks.unitId, trackedUnits.id)).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(and(eq(order.ownerId, userId), isNull(reworkTasks.completedAt)));
-  const events: any[] = await tx.select({ event: qualityEvents }).from(qualityEvents).innerJoin(trackedUnits, eq(qualityEvents.unitId, trackedUnits.id)).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(eq(order.ownerId, userId)).orderBy(qualityEvents.id);
-  const loads: any[] = await tx.select().from(machineLoads).where(eq(machineLoads.ownerId, userId));
-  const links: any[] = await tx.select({ link: machineLoadUnits }).from(machineLoadUnits).innerJoin(machineLoads, eq(machineLoadUnits.loadId, machineLoads.id)).where(and(eq(machineLoads.ownerId, userId), isNull(machineLoadUnits.releasedAt)));
+export async function snapshot(tx: any, userId: number, now: number, branchId?: number) {
+  const ordersScope = branchId === undefined ? and(eq(order.ownerId, userId), isNull(order.branchId)) : eq(order.branchId, branchId);
+  const machinesScope = branchId === undefined ? and(eq(machines.ownerId, userId), isNull(machines.branchId)) : eq(machines.branchId, branchId);
+  const loadsScope = branchId === undefined ? and(eq(machineLoads.ownerId, userId), isNull(machineLoads.branchId)) : eq(machineLoads.branchId, branchId);
+  const allMachines: any[] = await tx.select().from(machines).where(machinesScope);
+  const orders: any[] = await tx.select().from(order).where(and(ordersScope, inArray(order.status, ["created", "processing"])));
+  const items: any[] = await tx.select({ id: laundryItem.id, orderId: laundryItem.orderId, quantity: laundryItem.quantity }).from(laundryItem).innerJoin(order, eq(laundryItem.orderId, order.id)).where(and(ordersScope, inArray(order.status, ["created", "processing"])));
+  const units: any[] = await tx.select({ unit: trackedUnits, orderId: order.id, orderNumber: order.orderNumber }).from(trackedUnits).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(and(ordersScope, inArray(order.status, ["created", "processing"])));
+  const requests: any[] = await tx.select({ request: scheduleRequests }).from(scheduleRequests).innerJoin(trackedUnits, eq(scheduleRequests.unitId, trackedUnits.id)).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(ordersScope);
+  const tasks: any[] = await tx.select({ task: reworkTasks }).from(reworkTasks).innerJoin(trackedUnits, eq(reworkTasks.unitId, trackedUnits.id)).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(and(ordersScope, isNull(reworkTasks.completedAt)));
+  const events: any[] = await tx.select({ event: qualityEvents }).from(qualityEvents).innerJoin(trackedUnits, eq(qualityEvents.unitId, trackedUnits.id)).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(ordersScope).orderBy(qualityEvents.id);
+  const loadRows: any[] = await tx.select({ load: machineLoads }).from(machineLoads).innerJoin(machines, eq(machineLoads.machineId, machines.id)).where(and(loadsScope, machinesScope));
+  const loads = loadRows.map(row => row.load);
+  const links: any[] = await tx.select({ link: machineLoadUnits }).from(machineLoadUnits).innerJoin(machineLoads, eq(machineLoadUnits.loadId, machineLoads.id)).innerJoin(machines, eq(machineLoads.machineId, machines.id)).innerJoin(trackedUnits, eq(machineLoadUnits.unitId, trackedUnits.id)).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(and(loadsScope, machinesScope, ordersScope, isNull(machineLoadUnits.releasedAt)));
   const machinesForPlan: Machine[] = allMachines.map(m => {
     const running = loads.find(l => l.machineId === m.id && !l.completedAt && !l.canceledAt);
     const expectedEnd = running ? +running.startedAt + running.durationMinutes * 60_000 : null;
@@ -64,7 +68,10 @@ async function snapshot(tx: any, userId: number, now: number) {
     }
     if (open) {
       if (related.some(l => l.reworkTaskId === open.id && l.load.completedAt)) { blocked.set(unit.id, "Rewash finished; complete its task and inspect the unit."); continue; }
+    } else if (branchId !== undefined && event?.kind === "work_completed") {
+      blocked.set(unit.id, "Rework is complete; inspect the unit before promising pickup."); continue;
     } else if (unit.state === "packed" || event?.kind === "pass" || related.some(l => l.load.completedAt)) {
+      if (branchId !== undefined && unit.state !== "packed" && event?.kind !== "pass") { blocked.set(unit.id, "Machine work is complete; inspect the unit before promising pickup."); continue; }
       const end = Math.max(0, ...related.filter(l => l.load.completedAt).map(l => +l.load.completedAt));
       finishedUnitEnds.set(unit.id, event?.kind === "pass" || unit.state === "packed" ? now : Math.max(now, end + config.finishMinutes * 60_000)); continue;
     }
@@ -95,7 +102,7 @@ async function snapshot(tx: any, userId: number, now: number) {
   }
   const dueEstimates = estimates(duePlan);
   const arrivalEstimates = estimates(arrivalPlan);
-  return { machines: allMachines, runningLoads: loads.filter(l => !l.completedAt && !l.canceledAt).map(l => ({ ...l, units: links.filter(x => x.link.loadId === l.id).map(x => x.link) })), loads: duePlan.loads, unscheduled: duePlan.unscheduled, orders: dueEstimates, arrivalOrders: arrivalEstimates, comparison: { dueLate: dueEstimates.filter(x => x.late === true).length, arrivalLate: arrivalEstimates.filter(x => x.late === true).length, dueUnestimated: dueEstimates.filter(x => x.estimate === null).length, arrivalUnestimated: arrivalEstimates.filter(x => x.estimate === null).length } };
+  return { units: units.map(row => ({ id: row.unit.id, orderId: row.orderId, orderNumber: row.orderNumber, state: row.unit.state, kind: row.unit.kind, coveredQuantity: row.unit.coveredQuantity, schedule: requests.find(r => r.request.unitId === row.unit.id)?.request ?? null })), machines: allMachines, runningLoads: loads.filter(l => !l.completedAt && !l.canceledAt).map(l => ({ ...l, units: links.filter(x => x.link.loadId === l.id).map(x => x.link) })), loads: duePlan.loads, unscheduled: duePlan.unscheduled, orders: dueEstimates, arrivalOrders: arrivalEstimates, comparison: { dueLate: dueEstimates.filter(x => x.late === true).length, arrivalLate: arrivalEstimates.filter(x => x.late === true).length, dueUnestimated: dueEstimates.filter(x => x.estimate === null).length, arrivalUnestimated: arrivalEstimates.filter(x => x.estimate === null).length } };
 }
 
 app.get("/scheduling", async c => c.json(await db.transaction(tx => snapshot(tx, actor(c), Date.now()))));
@@ -105,7 +112,7 @@ app.post("/scheduling/forecasts", async c => {
   const result = await db.transaction(async tx => {
     const previous = await tx.query.idempotency.findFirst({ where: eq(idempotency.id, key.id) });
     if (previous) {
-      const [saved] = await tx.select().from(scheduleForecasts).where(and(eq(scheduleForecasts.id, previous.resourceId), eq(scheduleForecasts.ownerId, actor(c))));
+      const [saved] = await tx.select().from(scheduleForecasts).where(and(eq(scheduleForecasts.id, previous.resourceId), eq(scheduleForecasts.ownerId, actor(c)), isNull(scheduleForecasts.branchId)));
       if (!saved || previous.requestHash !== key.requestHash) throw new HTTPException(409, { message: "Previous forecast could not be found." });
       return saved;
     }
@@ -122,8 +129,8 @@ app.post("/scheduling/forecasts", async c => {
 });
 
 app.get("/scheduling/accuracy", async c => {
-  const forecasts = await db.select({ forecast: scheduleForecasts, entry: scheduleForecastOrders }).from(scheduleForecastOrders).innerJoin(scheduleForecasts, eq(scheduleForecastOrders.forecastId, scheduleForecasts.id)).where(eq(scheduleForecasts.ownerId, actor(c))).orderBy(scheduleForecasts.id);
-  const completions = await db.select({ orderId: log.orderId, at: log.createdAt }).from(log).innerJoin(order, eq(log.orderId, order.id)).where(and(eq(order.ownerId, actor(c)), eq(log.stage, "completed"))).orderBy(log.id);
+  const forecasts = await db.select({ forecast: scheduleForecasts, entry: scheduleForecastOrders }).from(scheduleForecastOrders).innerJoin(scheduleForecasts, eq(scheduleForecastOrders.forecastId, scheduleForecasts.id)).where(and(eq(scheduleForecasts.ownerId, actor(c)), isNull(scheduleForecasts.branchId))).orderBy(scheduleForecasts.id);
+  const completions = await db.select({ orderId: log.orderId, at: log.createdAt }).from(log).innerJoin(order, eq(log.orderId, order.id)).where(and(eq(order.ownerId, actor(c)), isNull(order.branchId), eq(log.stage, "completed"))).orderBy(log.id);
   const pairs = completions.flatMap(completion => {
     if (!completion.at) return [];
     const choice = forecasts.filter(row => row.entry.orderId === completion.orderId && +row.forecast.recordedAt <= +completion.at! && row.entry.dueEstimate && row.entry.arrivalEstimate).at(-1);
@@ -141,7 +148,7 @@ app.post("/machines", async c => {
     const previous = await tx.query.idempotency.findFirst({ where: eq(idempotency.id, key.id) });
     if (previous) {
       if (previous.requestHash !== key.requestHash) throw new HTTPException(409, { message: "This request key was used for different machine details." });
-      const [saved] = await tx.select().from(machines).where(and(eq(machines.id, previous.resourceId), eq(machines.ownerId, actor(c))));
+      const [saved] = await tx.select().from(machines).where(and(eq(machines.id, previous.resourceId), eq(machines.ownerId, actor(c)), isNull(machines.branchId)));
       if (!saved) throw new HTTPException(409, { message: "Previous machine not found." });
       return saved;
     }
@@ -157,7 +164,7 @@ app.patch("/machines/:id", async c => {
   const input = z.object({ name: z.string().trim().min(1).max(80).optional(), programme: programme.optional(), capacityGrams: z.number().int().min(1).max(1000000).optional(), available: z.boolean().optional() }).strict().refine(value => Object.keys(value).length > 0).safeParse(await c.req.json().catch(() => null));
   if (!machineId.success || !input.success) return c.json({ message: "Enter a valid machine and availability." }, 422);
   const updated = await db.transaction(async tx => {
-    const [existing] = await tx.select().from(machines).where(and(eq(machines.id, machineId.data), eq(machines.ownerId, actor(c))));
+    const [existing] = await tx.select().from(machines).where(and(eq(machines.id, machineId.data), eq(machines.ownerId, actor(c)), isNull(machines.branchId)));
     if (!existing) return null;
     if (input.data.capacityGrams !== undefined || input.data.programme !== undefined) {
       const [running] = await tx.select({ id: machineLoads.id }).from(machineLoads).where(and(eq(machineLoads.machineId, existing.id), isNull(machineLoads.completedAt), isNull(machineLoads.canceledAt)));
@@ -174,7 +181,7 @@ app.put("/tracked-units/:id/schedule", async c => {
   const input = requestInput.safeParse(await c.req.json().catch(() => null));
   if (!unitId.success || !input.success || !Number.isFinite(Date.parse(input.data.dueAt))) return c.json({ message: "Enter a programme, weight, duration, finishing time and valid due date." }, 422);
   const result = await db.transaction(async tx => {
-    const [unit] = await tx.select({ id: trackedUnits.id, status: order.status }).from(trackedUnits).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(and(eq(trackedUnits.id, unitId.data), eq(order.ownerId, actor(c))));
+    const [unit] = await tx.select({ id: trackedUnits.id, status: order.status }).from(trackedUnits).innerJoin(laundryItem, eq(trackedUnits.laundryItemId, laundryItem.id)).innerJoin(order, eq(laundryItem.orderId, order.id)).where(and(eq(trackedUnits.id, unitId.data), eq(order.ownerId, actor(c)), isNull(order.branchId)));
     if (!unit) throw new HTTPException(404, { message: "Tracked unit not found." });
     if (!["created", "processing"].includes(unit.status)) throw new HTTPException(409, { message: "This order cannot be scheduled." });
     const [running] = await tx.select({ id: machineLoads.id }).from(machineLoadUnits).innerJoin(machineLoads, eq(machineLoadUnits.loadId, machineLoads.id)).where(and(eq(machineLoadUnits.unitId, unitId.data), isNull(machineLoadUnits.releasedAt), isNull(machineLoads.completedAt), isNull(machineLoads.canceledAt)));
@@ -194,7 +201,7 @@ app.post("/machine-loads", async c => {
     const previous = await tx.query.idempotency.findFirst({ where: eq(idempotency.id, key.id) });
     if (previous) {
       if (previous.requestHash !== key.requestHash) throw new HTTPException(409, { message: "This request key was used for a different load." });
-      const [saved] = await tx.select().from(machineLoads).where(and(eq(machineLoads.id, previous.resourceId), eq(machineLoads.ownerId, actor(c))));
+      const [saved] = await tx.select().from(machineLoads).where(and(eq(machineLoads.id, previous.resourceId), eq(machineLoads.ownerId, actor(c)), isNull(machineLoads.branchId)));
       if (!saved) throw new HTTPException(409, { message: "Previous load not found." });
       return saved;
     }
@@ -215,7 +222,7 @@ app.post("/machine-loads/:id/finish", async c => {
   const input = z.object({ outcome: z.enum(["completed", "interrupted"]), reason: z.string().trim().max(500).optional() }).strict().safeParse(await c.req.json().catch(() => null));
   if (!loadId.success || !input.success || (input.data.outcome === "interrupted" && (input.data.reason?.length ?? 0) < 5)) return c.json({ message: "Enter a valid outcome and interruption reason." }, 422);
   const updated = await db.transaction(async tx => {
-    const [load] = await tx.select().from(machineLoads).where(and(eq(machineLoads.id, loadId.data), eq(machineLoads.ownerId, actor(c))));
+    const [load] = await tx.select().from(machineLoads).where(and(eq(machineLoads.id, loadId.data), eq(machineLoads.ownerId, actor(c)), isNull(machineLoads.branchId)));
     if (!load) throw new HTTPException(404, { message: "Machine load not found." });
     if (load.completedAt || load.canceledAt) {
       if ((input.data.outcome === "completed" && load.completedAt) || (input.data.outcome === "interrupted" && load.canceledAt && load.cancellationReason === input.data.reason)) return load;
