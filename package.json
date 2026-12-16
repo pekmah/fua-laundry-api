@@ -21,6 +21,7 @@
     "pm2:logs": "pm2 logs fua-laundry-api"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1191.0",
     "@hono/node-server": "^2.1.6",
     "@hono/zod-openapi": "^1.6.3",
     "@libsql/client": "^0.18.0",

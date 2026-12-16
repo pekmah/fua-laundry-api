@@ -54,7 +54,7 @@ try {
   tx = await client.transaction(apply ? "write" : "read");
   const errors: string[] = [];
   const journal = JSON.parse(await readFile("./src/db/baseline/meta/_journal.json", "utf8")) as { entries: { tag: string; when: number }[] };
-  if (!journal.entries.at(-1)?.tag.startsWith("0024_")) throw new Error("The expected tenancy baseline is not the latest migration.");
+  if (!journal.entries.at(-1)?.tag.startsWith("0025_")) throw new Error("The expected tenancy baseline is not the latest migration.");
   const recorded = await tx.execute("SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at");
   if (recorded.rows.length !== journal.entries.length) throw new Error("Database migration history is not the complete expected baseline.");
   for (let i = 0; i < journal.entries.length; i++) {
