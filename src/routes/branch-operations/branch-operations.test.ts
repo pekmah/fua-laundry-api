@@ -210,8 +210,8 @@ it("keeps branch business records out of legacy platform administrator views", a
   await db.insert(laundryItem).values({ orderId: 5, laundryCategoryId: 1, quantity: 1, serviceName: "Historic service", serviceUnit: "piece", unitPrice: 30 });
   await db.insert(laundryItem).values({ orderId: 1, laundryCategoryId: 1, quantity: 1 });
   const [branchMessage, legacyMessage] = await db.insert(message).values([
-    { orderId: 1, status: "failed", recipient: "254700000001", templateName: "branch", payload: "{}" },
-    { orderId: 5, status: "failed", recipient: "254700000005", templateName: "legacy", payload: "{}" },
+    { orderId: 1, status: "failed", recipient: "254700000001", templateName: "order_completed", payload: JSON.stringify({ kind: "text", text: "Ready for pickup" }) },
+    { orderId: 5, status: "failed", recipient: "254700000005", templateName: "order_completed", payload: JSON.stringify({ kind: "text", text: "Ready for pickup" }) },
   ]).returning();
   await db.insert(adminAudit).values([
     { actorId: 1, action: "service.created", target: "service:1", details: "branch private service" },

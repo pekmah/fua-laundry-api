@@ -68,13 +68,16 @@ export const create: AppRouteHandler<Create> = async (c) => {
   })) return c.json({ message: "Invalid image URL." }, HttpStatusCodes.BAD_REQUEST);
 
   const orderId = generateOrderId();
-  const key = requestKey(c, "create-order", { data, laundryItems, images, customerNotifications });
+  const key = requestKey(c, "create-order", { data, laundryItems, images, customerNotifications: customerNotifications ?? 'legacy-omitted' });
+  const oldOmittedKey = customerNotifications === undefined ? requestKey(c, "create-order", { data, laundryItems, images, customerNotifications: false }) : null;
+  const legacyImplicit = customerNotifications === undefined && !images.some(staged);
+  const legacyNotifications = legacyImplicit || customerNotifications === true;
 
   const _order = await db.transaction(async (tx) => {
     if (key) {
       const previous = await tx.query.idempotency.findFirst({ where: eq(idempotency.id, key.id) });
       if (previous) {
-        if (previous.requestHash !== key.requestHash) throw new HTTPException(409, { message: "This request was already used for different order details. Check your orders before retrying." });
+        if (previous.requestHash !== key.requestHash && previous.requestHash !== oldOmittedKey?.requestHash) throw new HTTPException(409, { message: "This request was already used for different order details. Check your orders before retrying." });
         const existing = await tx.query.order.findFirst({ where: and(eq(order.id, previous.resourceId), eq(order.ownerId, owner(c)), isNull(order.branchId)) });
         if (!existing) throw new HTTPException(409, { message: "Previous order could not be found" });
         return existing;
@@ -88,8 +91,10 @@ export const create: AppRouteHandler<Create> = async (c) => {
     if (!Number.isSafeInteger(calculatedTotal) || calculatedTotal !== data.totalAmount) throw new HTTPException(400, { message: "The service total changed. Refresh and review your order." });
     const [created] = await tx.insert(order).values({ ...data, ownerId: userId, customerPhone: validatedPhoneNumber.phone, orderNumber: orderId, status: ORDER_STAGES[1] }).returning();
     const [createdLog] = await tx.insert(log).values({ orderId: created.id, stage: ORDER_STAGES[1], description: "Order created" }).returning();
-    await tx.insert(customerTracking).values({ orderId: created.id, notificationsEnabled: customerNotifications });
-    await tx.insert(customerUpdates).values({ orderId: created.id, kind: "settings_changed", reason: JSON.stringify({ showMilestones: true, showEstimate: false, showPayments: false, notificationsEnabled: customerNotifications }), actorId: userId });
+    if (!legacyImplicit) {
+      await tx.insert(customerTracking).values({ orderId: created.id, notificationsEnabled: customerNotifications === true });
+      await tx.insert(customerUpdates).values({ orderId: created.id, kind: "settings_changed", reason: JSON.stringify({ showMilestones: true, showEstimate: false, showPayments: false, notificationsEnabled: customerNotifications === true }), actorId: userId });
+    }
     if (laundryItems.length) {
       await tx.insert(laundryItem).values(laundryItems.map((item, index) => ({ laundryCategoryId: item.laundryCategoryId, quantity: item.quantity, orderId: created.id, serviceName: categories[index]!.name, serviceUnit: categories[index]!.unit, unitPrice: categories[index]!.unitPrice })));
     }
@@ -107,6 +112,12 @@ export const create: AppRouteHandler<Create> = async (c) => {
     }
     const trackingLink = env.TRACKING_BASE_URL ? `${env.TRACKING_BASE_URL.replace(/\/$/, "")}/#${created.trackingToken}` : undefined;
     await recordMilestone(tx, { orderId: created.id, orderNumber: created.orderNumber, phone: validatedPhoneNumber.phone, stage: "created", logId: createdLog.id, actorId: userId, trackingLink });
+    if(legacyImplicit) {
+      const text = [`Hello ${data.customerName}, your laundry order ${created.orderNumber} has been created.`, ...laundryItems.map((item, index) => `${categories[index]!.name}: ${item.quantity}`), `Total: KES ${data.totalAmount}`, `Amount payable: KES ${data.paymentAmount}`, ...(trackingLink ? [`Track your order: ${trackingLink}`] : [])].join('\n');
+      await tx.insert(message).values({orderId:created.id,recipient:validatedPhoneNumber.phone,templateName:'order_created',status:'pending',payload:JSON.stringify({kind:'text',text})});
+    }
+    const legacyImages=images.filter(img=>!staged(img));
+    if(legacyNotifications && legacyImages.length) await tx.insert(message).values(legacyImages.map(img=>({orderId:created.id,recipient:validatedPhoneNumber.phone,templateName:'order_image',status:'pending',payload:JSON.stringify({kind:'image',url:img.url,caption:`Laundry order ${created.orderNumber}`})})));
     if(customerNotifications && env.PRIVATE_IMAGE_DELIVERY_ENABLED === 'true' && privateImageIds.length) await tx.insert(message).values(privateImageIds.map(mediaId=>({orderId:created.id,recipient:validatedPhoneNumber.phone,templateName:'private_image',status:'pending',payload:JSON.stringify({kind:'private_image',mediaId,caption:'Your laundry order image'})})));
     if (key) await tx.insert(idempotency).values({ ...key, resourceId: created.id });
     return created;

@@ -27,7 +27,7 @@ beforeAll(async () => {
 afterAll(() => rmSync("test.db", { force: true }));
 
 it("enforces per-order disclosure, consent, estimate provenance and link rotation", async () => {
-  const createdResponse = await req("/orders", "POST", { customerName: "Private name", customerPhone: "0700000000", totalAmount: 100, paymentAmount: 100, laundryItems: [{ laundryCategoryId: 1, quantity: 1 }], images: [] });
+  const createdResponse = await req("/orders", "POST", { customerName: "Private name", customerPhone: "0700000000", customerNotifications: false, totalAmount: 100, paymentAmount: 100, laundryItems: [{ laundryCategoryId: 1, quantity: 1 }], images: [] });
   expect(createdResponse.status).toBe(201);
   const created = (await createdResponse.json()).data;
   const base = `/orders/${created.orderNumber}/tracking`;

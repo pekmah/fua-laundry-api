@@ -14,7 +14,7 @@ export async function recordMilestone(tx: any, data: { orderId: number; orderNum
   if (!label) return;
   const [settings] = await tx.select().from(customerTracking).where(eq(customerTracking.orderId, data.orderId));
   let messageId: number | null = null;
-  if (settings?.notificationsEnabled && settings.showMilestones) {
+  if ((settings?.notificationsEnabled && settings.showMilestones) || (!settings && ['completed', 'collected'].includes(data.stage))) {
     const [queued] = await tx.insert(message).values({ orderId: data.orderId, status: "pending", recipient: data.phone, templateName: `customer_milestone_${data.stage}`, payload: JSON.stringify({ kind: "text", text: `Laundrio order ${data.orderNumber}: ${label}.${data.trackingLink ? ` Track your order: ${data.trackingLink}` : ""}` }) }).returning();
     messageId = queued.id;
   }

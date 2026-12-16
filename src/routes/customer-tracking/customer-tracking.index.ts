@@ -35,7 +35,7 @@ app.get("/orders/:orderNumber/tracking", async c => {
   const [forecast] = await db.select({ id: scheduleForecastOrders.id, estimate: scheduleForecastOrders.dueEstimate, recordedAt: scheduleForecasts.recordedAt }).from(scheduleForecastOrders).innerJoin(scheduleForecasts, eq(scheduleForecastOrders.forecastId, scheduleForecasts.id)).where(and(eq(scheduleForecastOrders.orderId, found.id), eq(scheduleForecasts.ownerId, actor(c)), isNull(scheduleForecasts.branchId))).orderBy(desc(scheduleForecasts.id)).limit(1);
   const config = settings ?? { ...defaults, orderId: found.id };
   c.header("Cache-Control", "no-store");
-  return c.json({ settings: config, link: config.linkActive ? linkFor(found.trackingToken) : null, trackingConfigured: !!env.TRACKING_BASE_URL, events: events.map(row => ({ ...row, update: { ...row.update, reason: row.update.kind === "link_rotated" ? null : row.update.reason } })), forecast: forecast ?? null });
+  return c.json({ settings: config, legacyNotifications: !settings, link: config.linkActive ? linkFor(found.trackingToken) : null, trackingConfigured: !!env.TRACKING_BASE_URL, events: events.map(row => ({ ...row, update: { ...row.update, reason: row.update.kind === "link_rotated" ? null : row.update.reason } })), forecast: forecast ?? null });
 });
 
 app.put("/orders/:orderNumber/tracking", async c => {

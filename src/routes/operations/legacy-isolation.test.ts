@@ -28,7 +28,7 @@ it('fences mapped orders and services while retaining legacy records',async()=>{
  expect((await call('/orders/LND123456/payment','POST',{amount:10,paymentMethod:'Cash'})).status).toBe(404);expect((await call('/orders/LND123456/status','PUT',{status:'completed'})).status).toBe(404);
  const report=await (await call('/orders/report')).json();expect(report.orders.map((o:any)=>o.id)).toEqual([2]);
  expect((await call('/orders/LND123457')).status).toBe(200);const items=await call('/orders/2/laundry-items');expect(items.status).toBe(200);expect((await items.json()).length).toBe(1);const payments=await call('/orders/2/payments');expect(payments.status).toBe(200);expect(await payments.json()).toEqual([]);expect((await (await call('/laundry/categories')).json()).map((s:any)=>s.id)).toEqual([2]);expect((await call('/laundry/categories/1')).status).toBe(404);expect((await call('/laundry/categories/1','PATCH',{name:'Changed'})).status).toBe(404);expect((await call('/laundry/categories/1','DELETE')).status).toBe(404);
- const payload={customerName:'New',customerPhone:'0700000000',totalAmount:100,paymentAmount:100,laundryItems:[{laundryCategoryId:1,quantity:1,expectedUnitPrice:100}],images:[]};expect((await call('/orders','POST',payload)).status).toBe(400);expect((await call('/orders','POST',{...payload,laundryItems:[{laundryCategoryId:2,quantity:1,expectedUnitPrice:100}]})).status).toBe(201);
+ const payload={customerName:'New',customerPhone:'0700000000',customerNotifications:false,totalAmount:100,paymentAmount:100,laundryItems:[{laundryCategoryId:1,quantity:1,expectedUnitPrice:100}],images:[]};expect((await call('/orders','POST',payload)).status).toBe(400);expect((await call('/orders','POST',{...payload,laundryItems:[{laundryCategoryId:2,quantity:1,expectedUnitPrice:100}]})).status).toBe(201);
  expect(await (await call('/operations/resolve','POST',{kind:'order',key:'legacy-order-recovery-key'})).json()).toEqual({state:'committed_unavailable'});expect(await (await call('/operations/resolve','POST',{kind:'payment',orderNumber:'LND123456',key:'legacy-payment-recovery-key'})).json()).toEqual({state:'committed_unavailable'});
 });
 it('fences mapped payment setup and global task/account administration',async()=>{
@@ -37,9 +37,9 @@ it('fences mapped payment setup and global task/account administration',async()=
  const adminUsers=await (await call('/admin/users','GET',undefined,admin)).json();expect(adminUsers.some((u:any)=>u.id===1)).toBe(false);expect((await call('/admin/users/1','PATCH',{name:'Changed'},admin)).status).toBe(404);expect((await call('/admin/users/1/reset-password','POST',{password:'temporary-pass-123'},admin)).status).toBe(404);
 });
 it('denies mapped or mismatched legacy outbox destinations',async()=>{
- expect(await db.transaction(tx=>messagePermitted(tx,{orderId:1,recipient:'254700000000',templateName:'order_created',payload:'{}'}))).toBe(false);
- expect(await db.transaction(tx=>messagePermitted(tx,{orderId:2,recipient:'254700000000',templateName:'order_created',payload:'{}'}))).toBe(false);
- expect(await db.transaction(tx=>messagePermitted(tx,{orderId:2,recipient:'254700000001',templateName:'order_created',payload:'{}'}))).toBe(true);
+ expect(await db.transaction(tx=>messagePermitted(tx,{orderId:1,recipient:'254700000000',templateName:'order_created',payload:JSON.stringify({kind:'text',text:'Order created'})}))).toBe(false);
+ expect(await db.transaction(tx=>messagePermitted(tx,{orderId:2,recipient:'254700000000',templateName:'order_created',payload:JSON.stringify({kind:'text',text:'Order created'})}))).toBe(false);
+ expect(await db.transaction(tx=>messagePermitted(tx,{orderId:2,recipient:'254700000001',templateName:'order_created',payload:JSON.stringify({kind:'text',text:'Order created'})}))).toBe(true);
 });
 
 it('revokes platform privileges without changing branch access or credentials',async()=>{
@@ -63,7 +63,7 @@ it('cancels a mapped pending legacy message without contacting a provider',async
  env.OPENWA_BASE_URL='https://example.invalid';env.OPENWA_SESSION_ID='fixture';env.OPENWA_API_KEY='fixture';
  const fetchMock=vi.spyOn(globalThis,'fetch');
  try {
-  const [queued]=await db.insert(message).values({orderId:1,status:'pending',recipient:'254700000000',templateName:'order_created',payload:'{}'}).returning();
+  const [queued]=await db.insert(message).values({orderId:1,status:'pending',recipient:'254700000000',templateName:'order_created',payload:JSON.stringify({kind:'text',text:'Order created'})}).returning();
   expect(await dispatchPendingMessage()).toBe(true);expect(fetchMock).not.toHaveBeenCalled();
   expect((await db.select().from(message).where(eq(message.id,queued.id)))[0].status).toBe('canceled');
  } finally { fetchMock.mockRestore();env.OPENWA_BASE_URL=previous.url;env.OPENWA_SESSION_ID=previous.session;env.OPENWA_API_KEY=previous.key; }

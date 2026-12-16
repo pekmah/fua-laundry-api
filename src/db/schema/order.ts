@@ -190,7 +190,7 @@ export const createOrderSchema = createInsertSchema(order)
   .extend({ customerName: z.string().trim().min(1).max(200), totalAmount: z.number().int().nonnegative(), paymentAmount: z.number().int().nonnegative() })
   .merge(
     z.object({
-      customerNotifications: z.boolean().optional().default(false),
+      customerNotifications: z.boolean().optional(),
       laundryItems: z.array(
         createInsertSchema(laundryItem).pick({
           laundryCategoryId: true,
