@@ -126,7 +126,7 @@ export async function attachPrivateUpload(tx:any,input:{id:string;actor:BranchAc
  if(!claimed)throw new HTTPException(409,{message:'Private upload unavailable.'});
  const id=randomBytes(16).toString('hex');
  await tx.insert(privateMedia).values({id,objectKey:claimed.objectKey,...(quality?{qualityEventId:(input.target as {qualityEventId:number}).qualityEventId}:{imageId:(input.target as {imageId:number}).imageId}),contentType:claimed.contentType,sizeBytes:claimed.sizeBytes,sha256:claimed.sha256});
- return {id};
+ return {id,sizeBytes:claimed.sizeBytes};
 }
 
 // Internal worker primitive, intentionally unmounted. Only successfully

@@ -13,6 +13,9 @@ import unitQuality from "@/routes/tracked-units/quality.index";
 import scheduling from "@/routes/scheduling/scheduling.index";
 import customerTracking from "@/routes/customer-tracking/customer-tracking.index";
 import organisations from "@/routes/organisations/organisations.index";
+import env from "@/env";
+import { createR2UploadStore } from "@/routes/private-media/r2-store";
+import { mountPrivateMedia } from "@/routes/private-media/private-runtime";
 
 import { authMiddleware } from "./middlewares/auth";
 import { rateLimiter } from "hono-rate-limiter";
@@ -68,6 +71,10 @@ publicRoutes.forEach((route) => {
 // request to re-verify its token and query the user repeatedly.
 app.use("*", authMiddleware);
 app.use("/account/change-password", changePasswordLimiter);
+if (env.PRIVATE_MEDIA_ENABLED === "true") {
+  const store = createR2UploadStore({ accountId: env.R2_ACCOUNT_ID!, bucket: env.R2_BUCKET!, accessKeyId: env.R2_ACCESS_KEY_ID!, secretAccessKey: env.R2_SECRET_ACCESS_KEY! });
+  mountPrivateMedia(app, true, store);
+}
 protectedRoutes.forEach((route) => {
   app.route("/", route);
 });

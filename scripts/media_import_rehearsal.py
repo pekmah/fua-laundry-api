@@ -24,6 +24,11 @@ def rows(db, table, cols=None):
 
 def rehearsal(original_copy, upgraded_copy, manifest, fake_store):
     """Return counts only; fake_store(key, max_bytes) supplies synthetic object bytes."""
+    return _map_and_reverse(original_copy, upgraded_copy, manifest, fake_store)
+
+
+def _map_and_reverse(original_copy, upgraded_copy, manifest, read_bytes, capture=None):
+    """Map in memory, optionally snapshot the candidate, then verify reversal."""
     original=Path(original_copy).resolve(strict=True); upgraded=Path(upgraded_copy).resolve(strict=True)
     for p in (original,upgraded):
         if any(Path(str(p)+suffix).exists() for suffix in ('-wal','-journal')): raise ValueError('Snapshot sidecar exists')
@@ -53,6 +58,13 @@ def rehearsal(original_copy, upgraded_copy, manifest, fake_store):
         if 'branch_id' not in order_cols and dst.execute('SELECT 1 FROM orders WHERE branch_id IS NOT NULL LIMIT 1').fetchone(): raise ValueError('Branch assignments lack baseline evidence')
         # Only known terminal outcomes are eligible; no dispatcher is invoked.
         if dst.execute("SELECT 1 FROM messages WHERE status NOT IN ('accepted','failed','canceled') OR status IS NULL LIMIT 1").fetchone(): raise ValueError('Uncertain message delivery')
+        if capture is not None:
+            if not report['entries'] or dst.execute("SELECT 1 FROM messages WHERE status != 'accepted' LIMIT 1").fetchone():
+                raise ValueError("Only accepted notices can be preserved in this migration")
+            if dst.execute("SELECT 1 FROM private_uploads LIMIT 1").fetchone():
+                raise ValueError("Unexpected preexisting private uploads")
+            if dst.execute("SELECT count(*) FROM images").fetchone()[0] != len(report['entries']):
+                raise ValueError("Unexpected image count")
         dst.backup(work)
         work.execute('PRAGMA foreign_keys=ON')
         if work.execute('SELECT 1 FROM private_media LIMIT 1').fetchone(): raise ValueError('Existing media registry requires separate reconciliation')
@@ -63,15 +75,17 @@ def rehearsal(original_copy, upgraded_copy, manifest, fake_store):
                 if len(images)!=1 or any(r['table']=='unit_quality_events' for r in entry['rows']): raise ValueError('Only one image parent is supported')
                 row=images[0]
                 if row['scope']['state']!='assigned': raise ValueError('Missing owner or branch')
+                if capture is not None and (len(entry['rows']) != 2 or sum(r['table']=='messages' for r in entry['rows']) != 1):
+                    raise ValueError('Expected one accepted notice per staged image')
                 for linked in entry['rows']:
                     if linked['table']=='messages' and (linked['scope'].get('order_id') != row['scope'].get('order_id') or linked['scope'].get('owner_id') != row['scope'].get('owner_id') or linked['scope'].get('branch_id') != row['scope'].get('branch_id')): raise ValueError('Message scope differs from image')
-                data=fake_store(entry['key'],entry['bytes'])
+                data=read_bytes(entry['key'],entry['bytes'])
                 if type(data) is not bytes or len(data)!=entry['bytes'] or hashlib.sha256(data).hexdigest()!=entry['sha256'] or stage.image_type(data)!=entry['mime']: raise ValueError('Object bytes mismatch')
                 old=work.execute('SELECT i.url,i.public_id,i.order_id,o.owner_id,o.branch_id FROM images i JOIN orders o ON o.id=i.order_id WHERE i.id=?',(row['id'],)).fetchone()
                 if not old or old[2:] != (row['scope'].get('order_id'),row['scope'].get('owner_id'),row['scope'].get('branch_id')) or hashlib.sha256(old[0].encode()).hexdigest()!=entry['reference_sha256']: raise ValueError('Image scope or source changed')
                 mid=uuid.uuid4().hex
                 work.execute('INSERT INTO private_media (id,object_key,image_id,content_type,size_bytes,sha256) VALUES (?,?,?,?,?,?)',(mid,entry['key'],row['id'],entry['mime'],entry['bytes'],entry['sha256']))
-                updated=work.execute('UPDATE images SET url=?,public_id=? WHERE id=? AND url=? AND public_id=?',(f'/private-media/{mid}',f'private:{mid}',row['id'],*old[:2]))
+                updated=work.execute('UPDATE images SET url=?,public_id=? WHERE id=? AND url=? AND public_id=? AND order_id=? AND EXISTS (SELECT 1 FROM orders WHERE id=? AND owner_id IS ? AND branch_id IS ?)',(f'/private-media/{mid}',f'private:{mid}',row['id'],*old[:3],*old[2:]))
                 if updated.rowcount!=1: raise ValueError('Image changed during mapping')
                 rollback.append((mid,row['id'],old,entry))
                 count+=1
@@ -83,6 +97,8 @@ def rehearsal(original_copy, upgraded_copy, manifest, fake_store):
                 if actual!=(f'/private-media/{mid}',f'private:{mid}',*old[2:],entry['key'],entry['sha256'],entry['bytes'],entry['mime']): raise ValueError('Mapped resource changed')
             if work.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Import violated foreign keys')
             if work.execute('SELECT count(*) FROM private_media').fetchone()[0]!=count: raise ValueError('Incomplete mapping')
+        if capture is not None:
+            capture(work, rollback)
         with work:
             for mid,image_id,old,entry in rollback:
                 changed=work.execute('UPDATE images SET url=?,public_id=? WHERE id=? AND url=? AND public_id=? AND order_id=? AND EXISTS (SELECT 1 FROM orders WHERE id=? AND owner_id IS ? AND branch_id IS ?)',(old[0],old[1],image_id,f'/private-media/{mid}',f'private:{mid}',old[2],*old[2:]))

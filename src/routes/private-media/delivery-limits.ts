@@ -1,0 +1,1 @@
+export const MAX_WHATSAPP_IMAGE_BYTES = 17 * 1024 * 1024;

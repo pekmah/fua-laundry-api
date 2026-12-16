@@ -7,7 +7,7 @@ import type { AppRouteHandler } from "@/lib/types";
 
 import db from "@/db";
 import env from "@/env";
-import { idempotency, image, laundryItem, log, order, payment } from "@/db/schema/order";
+import { idempotency, image, laundryItem, log, message, order, payment } from "@/db/schema/order";
 import { laundryCategories } from "@/db/schema/laundry-categories";
 import { HTTPException } from "hono/http-exception";
 import { createHash } from "node:crypto";
@@ -17,6 +17,7 @@ import { idempotencyKeyPattern, scopedOperationId } from "@/lib/idempotency";
 import { packingReadiness } from "@/routes/tracked-units/packing-readiness";
 import { customerTracking, customerUpdates } from "@/db/schema/customer-tracking";
 import { attachPrivateUpload } from '@/routes/private-media/private-upload';
+import { MAX_WHATSAPP_IMAGE_BYTES } from '@/routes/private-media/delivery-limits';
 import { customerMilestones, recordMilestone } from "@/routes/customer-tracking/customer-events";
 
 import type { Create, GetOne, GetPublic, GetReport, List, ListLaundryItems, ListPayments, MakePayment, UpdateStatus } from "./orders.routes";
@@ -92,17 +93,21 @@ export const create: AppRouteHandler<Create> = async (c) => {
     if (laundryItems.length) {
       await tx.insert(laundryItem).values(laundryItems.map((item, index) => ({ laundryCategoryId: item.laundryCategoryId, quantity: item.quantity, orderId: created.id, serviceName: categories[index]!.name, serviceUnit: categories[index]!.unit, unitPrice: categories[index]!.unitPrice })));
     }
+    const privateImageIds: string[] = [];
     if (images.length) {
       for(const img of images) {
         const [saved]=await tx.insert(image).values({ ...img, orderId:created.id }).returning();
         if(staged(img)) {
           const attached=await attachPrivateUpload(tx,{id:img.publicId.slice('private-stage:'.length),actor:c.get('user') as unknown as {id:number;version?:number},branchId:null,target:{imageId:saved.id}});
+          if(customerNotifications && env.PRIVATE_IMAGE_DELIVERY_ENABLED === 'true' && attached.sizeBytes > MAX_WHATSAPP_IMAGE_BYTES) throw new HTTPException(400,{message:'Images sent through WhatsApp must be 17 MiB or smaller. Choose a smaller image or turn off customer notifications.'});
           await tx.update(image).set({url:`/private-media/${attached.id}`,publicId:`private:${attached.id}`}).where(eq(image.id,saved.id));
+          privateImageIds.push(attached.id);
         }
       }
     }
     const trackingLink = env.TRACKING_BASE_URL ? `${env.TRACKING_BASE_URL.replace(/\/$/, "")}/#${created.trackingToken}` : undefined;
     await recordMilestone(tx, { orderId: created.id, orderNumber: created.orderNumber, phone: validatedPhoneNumber.phone, stage: "created", logId: createdLog.id, actorId: userId, trackingLink });
+    if(customerNotifications && env.PRIVATE_IMAGE_DELIVERY_ENABLED === 'true' && privateImageIds.length) await tx.insert(message).values(privateImageIds.map(mediaId=>({orderId:created.id,recipient:validatedPhoneNumber.phone,templateName:'private_image',status:'pending',payload:JSON.stringify({kind:'private_image',mediaId,caption:'Your laundry order image'})})));
     if (key) await tx.insert(idempotency).values({ ...key, resourceId: created.id });
     return created;
   });

@@ -20,6 +20,15 @@ const EnvSchema = z.object({
   SIGNUP_KEY: z.string().min(32).optional(),
   FUA_PANEL_RATE_LIMIT_SECRET: z.string().min(32).optional(),
   DATABASE_AUTH_TOKEN: z.string().optional(),
+  PRIVATE_MEDIA_ENABLED: z.enum(["true", "false"]).default("false"),
+  PRIVATE_IMAGE_DELIVERY_ENABLED: z.enum(["true", "false"]).default("false"),
+  R2_ACCOUNT_ID: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+  R2_BUCKET: z.literal("laundrio-private-media").optional(),
+  R2_ACCESS_KEY_ID: z.string().regex(/^[a-fA-F0-9]{32}$/).optional(),
+  R2_SECRET_ACCESS_KEY: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+  R2_CANARY_KEY: z.string().regex(/^migration-staging\/[a-f0-9]{32}\/[a-f0-9]{64}$/).optional(),
+  R2_CANARY_SHA256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  R2_CANARY_BYTES: z.coerce.number().int().min(1).max(20971520).optional(),
   ORDER_PREFIX: z.string().default("LND"),
 
   OPENWA_BASE_URL: z.string().url().optional(),
@@ -32,9 +41,17 @@ const EnvSchema = z.object({
   SMTP_PASSWORD: z.string().min(1).optional(),
   SMTP_FROM: z.string().email().optional(),
 }).superRefine((input, ctx) => {
+  if (input.PRIVATE_MEDIA_ENABLED === "true" && ![input.R2_ACCOUNT_ID, input.R2_BUCKET, input.R2_ACCESS_KEY_ID, input.R2_SECRET_ACCESS_KEY, input.R2_CANARY_KEY, input.R2_CANARY_SHA256, input.R2_CANARY_BYTES].every(Boolean)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["PRIVATE_MEDIA_ENABLED"], message: "Private media requires all R2 settings" });
+  }
   const openwa = [input.OPENWA_BASE_URL, input.OPENWA_SESSION_ID, input.OPENWA_API_KEY];
   if (openwa.some(Boolean) && !openwa.every(Boolean)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OPENWA_BASE_URL"], message: "Configure all OpenWA settings together" });
+  }
+  if (input.PRIVATE_IMAGE_DELIVERY_ENABLED === "true") {
+    let safe = false;
+    try { const u = new URL(input.OPENWA_BASE_URL ?? ""); safe = !u.username && !u.password && !u.search && !u.hash && (u.protocol === "https:" || (input.NODE_ENV !== "production" && u.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname))); } catch {}
+    if (input.PRIVATE_MEDIA_ENABLED !== "true" || !openwa.every(Boolean) || !safe) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["PRIVATE_IMAGE_DELIVERY_ENABLED"], message: "Private image delivery requires private media and a secure OpenWA configuration" });
   }
   const smtp = [input.SMTP_HOST, input.SMTP_PORT, input.SMTP_USER, input.SMTP_PASSWORD, input.SMTP_FROM];
   if (smtp.some(Boolean) && !smtp.every(Boolean)) {
