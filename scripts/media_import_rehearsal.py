@@ -56,7 +56,7 @@ def rehearsal(original_copy, upgraded_copy, manifest, fake_store):
         dst.backup(work)
         work.execute('PRAGMA foreign_keys=ON')
         if work.execute('SELECT 1 FROM private_media LIMIT 1').fetchone(): raise ValueError('Existing media registry requires separate reconciliation')
-        count=0
+        count=0; rollback=[]
         with work:
             for entry in report['entries']:
                 images=[r for r in entry['rows'] if r['table']=='images']
@@ -67,13 +67,32 @@ def rehearsal(original_copy, upgraded_copy, manifest, fake_store):
                     if linked['table']=='messages' and (linked['scope'].get('order_id') != row['scope'].get('order_id') or linked['scope'].get('owner_id') != row['scope'].get('owner_id') or linked['scope'].get('branch_id') != row['scope'].get('branch_id')): raise ValueError('Message scope differs from image')
                 data=fake_store(entry['key'],entry['bytes'])
                 if type(data) is not bytes or len(data)!=entry['bytes'] or hashlib.sha256(data).hexdigest()!=entry['sha256'] or stage.image_type(data)!=entry['mime']: raise ValueError('Object bytes mismatch')
-                work.execute('INSERT INTO private_media (id,object_key,image_id,content_type,size_bytes,sha256) VALUES (?,?,?,?,?,?)',(uuid.uuid4().hex,entry['key'],row['id'],entry['mime'],entry['bytes'],entry['sha256']))
+                old=work.execute('SELECT i.url,i.public_id,i.order_id,o.owner_id,o.branch_id FROM images i JOIN orders o ON o.id=i.order_id WHERE i.id=?',(row['id'],)).fetchone()
+                if not old or old[2:] != (row['scope'].get('order_id'),row['scope'].get('owner_id'),row['scope'].get('branch_id')) or hashlib.sha256(old[0].encode()).hexdigest()!=entry['reference_sha256']: raise ValueError('Image scope or source changed')
+                mid=uuid.uuid4().hex
+                work.execute('INSERT INTO private_media (id,object_key,image_id,content_type,size_bytes,sha256) VALUES (?,?,?,?,?,?)',(mid,entry['key'],row['id'],entry['mime'],entry['bytes'],entry['sha256']))
+                updated=work.execute('UPDATE images SET url=?,public_id=? WHERE id=? AND url=? AND public_id=?',(f'/private-media/{mid}',f'private:{mid}',row['id'],*old[:2]))
+                if updated.rowcount!=1: raise ValueError('Image changed during mapping')
+                rollback.append((mid,row['id'],old,entry))
                 count+=1
-            for table in ('orders','images','messages'):
+            for table in ('orders','messages'):
                 cols,before=rows(dst,table)
                 if rows(work,table,cols)[1]!=before: raise ValueError('Import modified existing rows')
+            for mid,image_id,old,entry in rollback:
+                actual=work.execute('SELECT i.url,i.public_id,i.order_id,o.owner_id,o.branch_id,p.object_key,p.sha256,p.size_bytes,p.content_type FROM images i JOIN orders o ON o.id=i.order_id JOIN private_media p ON p.image_id=i.id AND p.id=? WHERE i.id=?',(mid,image_id)).fetchone()
+                if actual!=(f'/private-media/{mid}',f'private:{mid}',*old[2:],entry['key'],entry['sha256'],entry['bytes'],entry['mime']): raise ValueError('Mapped resource changed')
             if work.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Import violated foreign keys')
             if work.execute('SELECT count(*) FROM private_media').fetchone()[0]!=count: raise ValueError('Incomplete mapping')
+        with work:
+            for mid,image_id,old,entry in rollback:
+                changed=work.execute('UPDATE images SET url=?,public_id=? WHERE id=? AND url=? AND public_id=? AND order_id=? AND EXISTS (SELECT 1 FROM orders WHERE id=? AND owner_id IS ? AND branch_id IS ?)',(old[0],old[1],image_id,f'/private-media/{mid}',f'private:{mid}',old[2],*old[2:]))
+                if changed.rowcount!=1: raise ValueError('Image changed before rollback')
+                deleted=work.execute('DELETE FROM private_media WHERE id=? AND image_id=? AND object_key=? AND sha256=? AND size_bytes=? AND content_type=?',(mid,image_id,entry['key'],entry['sha256'],entry['bytes'],entry['mime']))
+                if deleted.rowcount!=1: raise ValueError('Mapping changed before rollback')
+            for table in ('orders','images','messages'):
+                cols,before=rows(dst,table)
+                if rows(work,table,cols)[1]!=before: raise ValueError('Rollback did not restore source rows')
+            if work.execute('SELECT 1 FROM private_media LIMIT 1').fetchone() or work.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Rollback incomplete')
     for p,h in ((original,orig_hash),(upgraded,upgraded_hash)):
         if stage.file_digest(p)!=h or any(Path(str(p)+suffix).exists() for suffix in ('-wal','-journal')): raise ValueError('Snapshot changed')
-    return {'mapped_images':count,'messages_preserved':True,'source_copies_unchanged':True,'fake_store_only':True,'r2_rechecked':False,'live_import_available':False,'legacy_message_delivery_policy_still_required':True}
+    return {'mapped_images':count,'messages_preserved':True,'mapping_rollback_rehearsed':True,'source_copies_unchanged':True,'fake_store_only':True,'r2_rechecked':False,'live_import_available':False,'legacy_message_delivery_policy_still_required':True}
