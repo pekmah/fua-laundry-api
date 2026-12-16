@@ -6,9 +6,20 @@ import laundryCategories from "@/routes/laundry/categories/categories.index";
 import orders, { publicOrderRoutes } from "@/routes/laundry/orders/orders.index";
 import tasks from "@/routes/tasks/tasks.index";
 import users from "@/routes/users/users.index";
+import admin from "@/routes/admin/admin.index";
+import operations from "@/routes/operations/operations.index";
+import paymentModes from "@/routes/payment-modes/payment-modes.index";
+import trackedUnits from "@/routes/tracked-units/tracked-units.index";
+import unitQuality from "@/routes/tracked-units/quality.index";
+import scheduling from "@/routes/scheduling/scheduling.index";
+import customerTracking from "@/routes/customer-tracking/customer-tracking.index";
+import organisations from "@/routes/organisations/organisations.index";
 
 import { authMiddleware } from "./middlewares/auth";
 import { rateLimiter } from "hono-rate-limiter";
+import { loginClientIP } from "./middlewares/login-client-ip";
+import { normalizeEmail } from "./lib/email-identity";
+import type { AppBindings } from "./lib/types";
 
 const app = createApp();
 
@@ -18,9 +29,15 @@ app.get("/health", c => c.json({ status: "ok" }));
 
 // The public edge must overwrite X-Real-IP, and the API must remain private
 // behind it. This in-memory limit assumes one API instance.
-const authLimiter = rateLimiter({ windowMs: 15 * 60 * 1000, limit: 10, keyGenerator: c => c.req.header("X-Real-IP") ?? "unknown", standardHeaders: "draft-7" });
-app.use("/auth/login", authLimiter);
-app.use("/auth/signup", authLimiter);
+const loginIPLimiter = rateLimiter<AppBindings>({ windowMs: 15 * 60 * 1000, limit: 60, keyGenerator: c => c.get("loginClientIP"), standardHeaders: "draft-7" });
+const loginAccountLimiter = rateLimiter<AppBindings>({ windowMs: 15 * 60 * 1000, limit: 10, keyGenerator: async (c) => {
+  const body = await c.req.json().catch(() => null) as { email?: unknown } | null;
+  return typeof body?.email === "string" ? normalizeEmail(body.email).slice(0, 254) : "invalid";
+}, standardHeaders: "draft-7" });
+const signupLimiter = rateLimiter<AppBindings>({ windowMs: 15 * 60 * 1000, limit: 10, keyGenerator: c => c.req.header("X-Real-IP") ?? "unknown", standardHeaders: "draft-7" });
+const changePasswordLimiter = rateLimiter<AppBindings>({ windowMs: 15 * 60 * 1000, limit: 10, keyGenerator: c => String((c.get("user") as unknown as { id: number }).id), standardHeaders: "draft-7" });
+app.use("/auth/login", loginClientIP, loginIPLimiter, loginAccountLimiter);
+app.use("/auth/signup", signupLimiter);
 
 app.route("/", auth);
 
@@ -30,6 +47,14 @@ const protectedRoutes = [
   tasks,
   laundryCategories,
   orders,
+  admin,
+  operations,
+  paymentModes,
+  trackedUnits,
+  unitQuality,
+  scheduling,
+  customerTracking,
+  organisations,
 ] as const;
 
 // public routes
@@ -41,8 +66,12 @@ publicRoutes.forEach((route) => {
   app.route("/public", route);
 });
 
+// Register authentication once. Adding it per router caused every protected
+// request to re-verify its token and query the user repeatedly.
+app.use("*", authMiddleware);
+app.use("/account/change-password", changePasswordLimiter);
 protectedRoutes.forEach((route) => {
-  app.use("*", authMiddleware).route("/", route);
+  app.route("/", route);
 });
 
 export type AppType = typeof protectedRoutes[number];

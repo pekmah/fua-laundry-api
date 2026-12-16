@@ -1,0 +1,1 @@
+ALTER TABLE `orders` ADD `owner_id` integer REFERENCES users(id);

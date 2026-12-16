@@ -1,4 +1,5 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 import * as HttpStatusPhrases from "stoker/http-status-phrases";
 
@@ -6,21 +7,25 @@ import type { AppRouteHandler } from "@/lib/types";
 
 import db from "@/db";
 import { laundryCategories } from "@/db/schema/laundry-categories";
+import { adminAudit } from "@/db/schema/auth";
 import { ZOD_ERROR_CODES, ZOD_ERROR_MESSAGES } from "@/lib/constants";
+import { isPricingConflict } from "@/lib/pricing-conflict";
 
 import type { CreateRoute, GetOneRoute, ListRoute, PatchRoute, RemoveRoute } from "./categories.routes";
 
 export const list: AppRouteHandler<ListRoute> = async (c) => {
-  const categories = await db.query.laundryCategories.findMany();
+  const ownerId = (c.get("user") as unknown as { id: number }).id;
+  const categories = await db.query.laundryCategories.findMany({ where: and(eq(laundryCategories.ownerId, ownerId), eq(laundryCategories.active, true)) });
   return c.json(categories, HttpStatusCodes.OK);
 };
 
 export const create: AppRouteHandler<CreateRoute> = async (c) => {
   const category = c.req.valid("json");
+  const ownerId = (c.get("user") as unknown as { id: number }).id;
   //   Check if category exists
   const existingCategory = await db.query.laundryCategories.findFirst({
-    where(fields, operators) {
-      return operators.eq(fields.name, category.name);
+    where(fields) {
+      return and(eq(fields.ownerId, ownerId), eq(fields.active, true), sql`lower(trim(${fields.name})) = lower(trim(${category.name}))`);
     },
   });
 
@@ -33,15 +38,26 @@ export const create: AppRouteHandler<CreateRoute> = async (c) => {
     );
   }
 
-  const [inserted] = await db.insert(laundryCategories).values(category).returning();
+  try {
+  const [inserted] = await db.transaction(async (tx) => {
+    const rows = await tx.insert(laundryCategories).values({ ...category, ownerId }).returning();
+    const user = c.get("user") as unknown as { id: number } | undefined;
+    if (user) await tx.insert(adminAudit).values({ actorId: user.id, action: "service.created", target: `service:${rows[0].id}`, details: JSON.stringify(category) });
+    return rows;
+  });
   return c.json(inserted, HttpStatusCodes.OK);
+  } catch (error) {
+    if (isPricingConflict(error)) return c.json({ message: "Category already exists." }, HttpStatusCodes.CONFLICT);
+    throw error;
+  }
 };
 
 export const getOne: AppRouteHandler<GetOneRoute> = async (c) => {
   const { id } = c.req.valid("param");
+  const ownerId = (c.get("user") as unknown as { id: number }).id;
   const category = await db.query.laundryCategories.findFirst({
     where(fields, operators) {
-      return operators.eq(fields.id, id);
+      return and(operators.eq(fields.id, id), operators.eq(fields.ownerId, ownerId));
     },
   });
 
@@ -60,6 +76,7 @@ export const getOne: AppRouteHandler<GetOneRoute> = async (c) => {
 export const patch: AppRouteHandler<PatchRoute> = async (c) => {
   const { id } = c.req.valid("param");
   const updates = c.req.valid("json");
+  const ownerId = (c.get("user") as unknown as { id: number }).id;
 
   if (Object.keys(updates).length === 0) {
     return c.json(
@@ -80,10 +97,19 @@ export const patch: AppRouteHandler<PatchRoute> = async (c) => {
     );
   }
 
-  const [category] = await db.update(laundryCategories)
-    .set(updates)
-    .where(eq(laundryCategories.id, id))
-    .returning();
+  try {
+  const [category] = await db.transaction(async (tx) => {
+    const before = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId)) });
+    if (!before) return [];
+    if (updates.name && before.active) {
+      const duplicate = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.ownerId, ownerId), eq(laundryCategories.active, true), ne(laundryCategories.id, id), sql`lower(trim(${laundryCategories.name})) = lower(trim(${updates.name}))`) });
+      if (duplicate) throw new HTTPException(409, { message: "A service with this name already exists" });
+    }
+    const rows = await tx.update(laundryCategories).set(updates).where(and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId))).returning();
+    const user = c.get("user") as unknown as { id: number } | undefined;
+    if (before && user) await tx.insert(adminAudit).values({ actorId: user.id, action: "service.updated", target: `service:${id}`, details: JSON.stringify({ before, after: updates }) });
+    return rows;
+  });
 
   if (!category) {
     return c.json(
@@ -95,12 +121,21 @@ export const patch: AppRouteHandler<PatchRoute> = async (c) => {
   }
 
   return c.json(category, HttpStatusCodes.OK);
+  } catch (error) {
+    if (isPricingConflict(error)) throw new HTTPException(409, { message: "A service with this name already exists" });
+    throw error;
+  }
 };
 
 export const remove: AppRouteHandler<RemoveRoute> = async (c) => {
   const { id } = c.req.valid("param");
-  const result = await db.delete(laundryCategories)
-    .where(eq(laundryCategories.id, id));
+  const ownerId = (c.get("user") as unknown as { id: number }).id;
+  const result = await db.transaction(async (tx) => {
+    const result = await tx.update(laundryCategories).set({ active: false }).where(and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId)));
+    const user = c.get("user") as unknown as { id: number } | undefined;
+    if (result.rowsAffected && user) await tx.insert(adminAudit).values({ actorId: user.id, action: "service.disabled", target: `service:${id}` });
+    return result;
+  });
 
   if (result.rowsAffected === 0) {
     return c.json(

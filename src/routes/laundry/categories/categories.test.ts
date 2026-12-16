@@ -4,7 +4,9 @@ import fs from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import env from "@/env";
-import { createTestApp } from "@/lib/create-app";
+import createApp from "@/lib/create-app";
+import db from "@/db";
+import { users } from "@/db/schema/auth";
 
 import router from "./categories.index";
 
@@ -12,11 +14,12 @@ if (env.NODE_ENV !== "test") {
   throw new Error("NODE_ENV must be 'test'");
 }
 
-const client = testClient(createTestApp(router));
+const client = testClient(createApp().use("*", async (c, next) => { c.set("user", { id: 1 } as never); await next(); }).route("/", router));
 
 describe("laundry categories routes", () => {
   beforeAll(async () => {
     execSync("bun drizzle-kit push");
+    await db.insert(users).values({ id: 1, name: "Owner", email: "owner@example.test", password: "unused" });
   });
 
   afterAll(async () => {

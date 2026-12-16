@@ -1,0 +1,1 @@
+ALTER TABLE `unit_rework_tasks` ADD `completion_event_id` integer REFERENCES unit_quality_events(id);

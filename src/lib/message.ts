@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import db from "@/db";
 import { message } from "@/db/schema/order";
 import env from "@/env";
+import { messagePermitted } from "@/lib/message-preferences";
 
 export type NotificationPayload = { kind: "text"; text: string } | { kind: "image"; url: string; caption: string };
 
@@ -12,8 +13,16 @@ export async function dispatchPendingMessage() {
   if (!env.OPENWA_BASE_URL || !env.OPENWA_SESSION_ID || !env.OPENWA_API_KEY) return false;
   const candidate = await db.query.message.findFirst({ where: eq(message.status, "pending"), orderBy: (fields, { asc }) => asc(fields.id) });
   if (!candidate) return false;
-  const [claimed] = await db.update(message).set({ status: "sending" })
-    .where(and(eq(message.id, candidate.id), eq(message.status, "pending"))).returning();
+  const claimed = await db.transaction(async tx => {
+    const [current] = await tx.select().from(message).where(and(eq(message.id, candidate.id), eq(message.status, "pending")));
+    if (!current) return null;
+    if (!(await messagePermitted(tx, current))) {
+      await tx.update(message).set({ status: "canceled" }).where(and(eq(message.id, current.id), eq(message.status, "pending")));
+      return null;
+    }
+    const [saved] = await tx.update(message).set({ status: "sending" }).where(and(eq(message.id, current.id), eq(message.status, "pending"))).returning();
+    return saved;
+  });
   if (!claimed) return true;
 
   try {

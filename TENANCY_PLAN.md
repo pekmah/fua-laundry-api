@@ -1,0 +1,58 @@
+# Laundrio organisations and branches
+
+Planning input: Astra (`gpt-6.3-astra`), 16 December 2026. Implementation is local; the existing working trees contain uncommitted work. The user requested end-to-end testing last.
+
+## Target
+
+Each business owns organisations, branches and explicitly assigned memberships. The authenticated user remains the real actor. Branch data, permissions, request recovery and audit must use an independently verified active membership; no user-supplied identifier grants access by itself. Existing order, item, payment, scan and tracking identifiers remain stable.
+
+## Sequence
+
+1. Add organisations, branches and active memberships. Keep new structures separate from legacy resource ownership while preparing an explicit, reviewable mapping. Existing public media and administrator routes are not tenant-isolated today.
+2. Inventory and backfill every resource, including orders, services, payment modes, tracked units, machine loads, forecasts, notifications, reports and media. Refuse automatic mapping when ownership is ambiguous, missing or a catalog collision exists. Preserve history, balances, public tokens and outbox states. Apply the mapping atomically to an isolated copy after backup and reconciliation.
+3. Resolve branch membership at authentication and enforce scope for every route, nested lookup, public token, export and outbox operation. Keep platform administration separate from business permissions. Scope idempotency, recovery and device caches to actor and branch. Shared operation must stay disabled until the entire boundary is enforced.
+4. Add a deny-by-default owner/manager/cashier/processor permission matrix, expiring single-use invitations and immediate access revocation. No implicit support access.
+5. Add guided business/branch setup, services, staff and receipt identity. Keep Nairobi timezone and KES as explicit defaults until reporting and currency conversion support alternatives. Subscription billing follows separate target segment, pricing and provider decisions.
+
+## Verification and release gate
+
+After implementation, use disposable fresh and historical database fixtures to compare row counts, identifiers, payment totals, balances, foreign keys, messages, tracking tokens and migration rollback. Verify access between two businesses and sibling branches across API, reports, exports, public links, media, workers and mobile caches; exercise revoked sessions and invitations. Run full device and shop flows at the end as requested. Sol reviews the resulting changes. Production and the existing shop database are untouched until a separate reviewed release.
+
+The current Cloudinary upload path delivers public URLs. Do not claim private tenant media or enable shared business use until that boundary is addressed and tested.
+
+## Disposable mapping preview
+
+After applying the known migration baseline to an isolated database copy in the system temporary directory, supply a JSON file in this form, replacing all IDs with reviewed values:
+
+```json
+{
+  "actorLabel": "migration reviewer",
+  "assignments": [{ "userId": 1, "branchId": 1 }]
+}
+```
+
+The user must already have an active membership of the assigned branch. Point `DATABASE_URL` at that existing disposable file and run `bun run src/db/tenancy-backfill.ts <mapping.json>` to preview. The optional `--apply` requires Python 3 with SQLite, makes a new SQLite-consistent copy in a private temporary directory, writes only that copy, and prints its path. The source must be a verified single-link file beneath the actual system temporary directory. The tool rejects unknown migration histories, ambiguous owners, active service name collisions and inconsistent relationships; it reads back assignments and reconciles order/payment totals before committing. It leaves messages and their states intact. Ownerless orders, services and tasks are hard blockers: this tool cannot assign individual ownerless records. Never use the tool against the live database.
+
+This assigns branch metadata only. Existing APIs still authorise by individual user and historical media remains public; registry creation, a successful backfill or a matching row count does not establish tenant isolation. No shared operation is enabled by the mapping tool. Its input must contain legacy-owned records only: a mixed snapshot containing already assigned branch-native services or orders (which deliberately have no legacy owner) is rejected. Ownerless and unassigned records require explicit resolution, not automatic guessing.
+
+## Staged branch services and orders
+
+The unmounted `branch-operations` router provides branch-scoped service management and minimal order reads for active owners and managers. Each data query checks live account, session, organisation, branch and membership state; write transactions repeat that check. Service writes require an actor-, branch-, action- and target-scoped request key. Replaying a committed key returns the service's current state, which may reflect later edits, rather than a historical response snapshot. The actor is recorded in the audit log; branch-native services have no legacy owner so that the old account-only service routes cannot grant their creator continuing access after membership revocation.
+
+Migration 0018 adds branch-level active service name uniqueness while retaining the existing owner-level index. Until legacy data and routes are retired, this legacy index can still restrict names across branches for mapped services belonging to one owner. The backfill and migration must be rehearsed and reconciled on an isolated copy; neither authorises serving mapped historical records through the existing app. Those records still have legacy owners and remain reachable by the account-only routes. No branch routes are mounted, no staff data access is enabled, and public images and legacy operations still require isolation before cutover.
+
+The staged order intake accepts only active services assigned to the branch, verifies the submitted expected prices, calculates the total from those prices, and preserves the separately negotiated amount used by the current app. It stores item name, unit and price snapshots and an audit actor. A branch-scoped recovery transaction fences an unresolved attempt before a later request can be started. New branch orders have no legacy owner, and customer tracking and notifications start disabled. The receipt preview reads saved snapshots and payment totals under the branch's live access check; missing historical snapshots remain null rather than being replaced with current prices. It uses the current business identity and current payment total, so it is a preview rather than a fixed issued receipt. Order creation, recovery and receipt preview are not mounted in the application.
+
+The legacy administrator's service, order, payment, customer and notification views now exclude branch-assigned records. Admin order details retain historical line snapshots but do not attach a current branch-assigned service. This is a partial protection, not a tenant-isolation certification: legacy owner-scoped routes still access assigned historical data; the admin account-management and recovery model still needs a separate tenant boundary; the retained owner-wide service index can reveal name collisions in mixed legacy data; and historical links that were explicitly enabled remain usable. A branch order with missing tracking settings is denied by the public endpoint, but already-enabled historical links require a cutover policy. Do not serve a mapped or mixed database until all these paths are addressed.
+
+## Local app connection and device verification
+
+The mobile app now has a branch workspace for service creation, order intake, order details, manual payment recording, status changes, receipt preview and an order-date report. It checks the server capability and fresh membership before displaying data. It keeps pending request keys separate by server, account, branch and relevant order, and uses recovery before another write. It remounts and rechecks membership after backgrounding, leaving a branch or changing session. Tracking, notifications, photos, payment-provider collection and the other existing account workflows are not connected to the branch workspace.
+
+Branch payments record an already-received payment against the negotiated amount; they do not initiate a payment with a provider. A write transaction checks the live branch membership and outstanding balance, records the payment once and rejects overpayment. Completion and collection recheck packing, quality, machine and payment gates in the same transaction. Existing account-owned historical orders retain the untracked-order compatibility rule, while a new branch-native order cannot be marked ready or collected without tracked and inspected units. Branch-native scanning, packing and inspection are not connected yet, so newly created branch orders cannot currently complete this workflow through the branch screen. The readiness query returns only the gate outcome and uses a read transaction. Reports filter order creation dates in the Nairobi time zone and include all payments on those selected orders, rather than claiming to report money received during the period. Receipt balances are clamped at zero; reports show the signed net balance, so reconcile historical overpayments before migration.
+
+For isolated device verification, `src/branch-workspace-qa.ts --local-fixture` creates its own temporary migrated database, synthetic users and data, binds only to loopback and does not start the notification worker. Only that fixture mounts the branch router and reports `branchOrderPilotAvailable`; the ordinary application still reports it false and does not mount those routes. The optional keyed fixture fault replaces a committed response with a synthetic 503; it is intended for one serial test client and its control is not part of the normal server.
+
+On 16 December 2026 the isolated app build was exercised on the attached device: service and order creation, a negotiated amount and receipt, switching branches, recovery from committed service and order requests whose responses were replaced, and revocation followed by background/foreground revalidation. Database readback found one record per recovered operation, disabled tracking and no queued notifications. The separate test app, temporary database and device forwarding rules were removed afterward; the existing app remains installed. These are local fixture results; the normal app's shared-branch rollout remains blocked by the boundaries listed above and no production data was migrated or deployed.
+
+The later payment/status/report additions passed focused API checks and an isolated HTTP flow including a partial payment, ready status, unpaid-collection refusal, final payment, collection, reports and recovery after simulated error responses. The phone disconnected before the new mobile payment and report screens could be tested; an emulator was unavailable. Device verification of this later slice remains outstanding. The branch router remains fixture-only.

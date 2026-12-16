@@ -12,7 +12,7 @@ Create `.env` from the example, use a random production `AUTH_SECRET` of at leas
 
 Build with `docker compose build`. **For a new, empty database only**, initialize the named volume using `docker compose run --rm api bun run src/db/migrate.ts`, then start with `docker compose up -d`. The container binds to localhost on `HOST_PORT` (default 9999); use a properly configured TLS reverse proxy for public access. Data persists in the `fua_data` volume. Back it up before upgrades.
 
-The fresh baseline does not migrate an existing Fua database. Historical migrations fail on a fresh database and require a separately reviewed, tested migration and backup strategy. Do not run the fresh baseline against an existing database.
+The migration runner upgrades an empty database or an exact prefix of the known baseline journal. It rejects unknown migration histories. Before an existing-database upgrade, verify the target, take a consistent backup, test restore and rehearse on a copy; never apply the fresh baseline to an unrelated or historical database. Existing case-colliding user emails are retained, but sign-in fails closed for those identities until an administrator explicitly resolves the collision. New case-insensitive collisions are rejected by database triggers.
 
 ## WhatsApp notifications
 
@@ -20,4 +20,14 @@ Configure `OPENWA_BASE_URL`, `OPENWA_SESSION_ID`, and `OPENWA_API_KEY` together 
 
 Customer tracking uses a random token in the URL fragment and an `X-Tracking-Token` request header. The public response masks the phone number and omits the token and payment details. Configure `TRACKING_BASE_URL` only after the updated tracking site is available; order messages then include the customer's private link. The former public order-number lookup is disabled. Share links only with their intended recipients.
 
-The fresh database has no accounts. Provision staff through the server-side `src/db/create-user.ts` script, supplying a JSON object with `name`, `email`, and `password` on standard input. Do not put passwords in command arguments or logs. All accounts currently have the same operational access; there is no role or approval system.
+The fresh database has no accounts. Provision the initial account through the server-side `src/db/create-user.ts` script, supplying a JSON object with `name`, `email`, and `password` on standard input. Do not put passwords in command arguments or logs. Bootstrap the intended existing administrator explicitly using `FUA_BOOTSTRAP_ADMIN_EMAIL=verified-admin@example.com bun run bootstrap:admin`, then manage accounts through the panel. Review the account identity and backup before running the bootstrap. New and reset accounts require a password change in a compatible mobile app.
+
+## Authentication and recovery
+
+Login has independent per-account and per-IP limits; password changes have an independent per-account limit. A production admin panel must share a separate `FUA_PANEL_RATE_LIMIT_SECRET` with this API, and its trusted reverse proxy must overwrite the client IP header. Signed panel headers are verified before they affect the limiter; untrusted or invalid headers are rejected. Never expose or log the secret. Direct clients still require the API edge to overwrite `X-Real-IP`.
+
+Current mobile clients persist only the pending operation key and its scope, not customer or payment details. The authenticated `/operations/resolve` endpoint returns a committed result or atomically fences an uncommitted key against late writes. Older mobile clients lack this recovery protocol. Update the customer tracking site to handle unknown legacy item prices before deploying this API version.
+
+## Payment modes
+
+Payment modes belong to the authenticated user. `POST /payment-modes/setup` creates M-Pesa, Cash, Bank and Card once per account; the marker is retained when a mode is deleted, so retries do not restore deleted defaults. `GET /payment-modes`, `POST /payment-modes`, and `PATCH` or `DELETE /payment-modes/:id` operate only on that user's modes. Historical payments retain the method text saved with the payment. The updated mobile app uses these endpoints; it does not read, import or delete the older unscoped device-local payment-mode table.

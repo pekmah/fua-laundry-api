@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `laundry_categories_branch_name_unique` ON `laundry_categories` (`branch_id`,lower(trim("name"))) WHERE "laundry_categories"."active" = 1 AND "laundry_categories"."branch_id" IS NOT NULL;

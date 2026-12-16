@@ -1,0 +1,53 @@
+import { createClient } from "@libsql/client";
+import { spawnSync } from "node:child_process";
+import { linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { expect, it } from "vitest";
+
+it("previews without changes and maps only a new disposable copy with reconciliation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fua-tenant-fixture-"));
+  const database = join(dir, "original.db");
+  const url = `file:${database}`;
+  const mapping = join(dir, "mapping.json");
+  const env = { ...process.env, NODE_ENV: "test", DATABASE_URL: url };
+  const run = (...args: string[]) => spawnSync("bun", ["run", "src/db/tenancy-backfill.ts", mapping, ...args], { cwd: process.cwd(), env, encoding: "utf8" });
+  let mappedDirectory: string | undefined;
+  let mappedClient: ReturnType<typeof createClient> | undefined;
+  const client = createClient({ url });
+  try {
+    const migrated = spawnSync("bun", ["run", "src/db/migrate.ts"], { cwd: process.cwd(), env, encoding: "utf8" });
+    expect(migrated.status, migrated.stderr).toBe(0);
+    await client.execute("INSERT INTO users(id,name,email,password) VALUES (1,'Owner','tenant-fixture@example.test','unused')");
+    await client.execute("INSERT INTO organisations(id,name,created_at) VALUES (1,'Business',1)");
+    await client.execute("INSERT INTO branches(id,organisation_id,name,created_at) VALUES (1,1,'Main',1),(2,1,'Other',1)");
+    await client.execute("INSERT INTO branch_memberships(branch_id,user_id,role,created_at) VALUES (1,1,'owner',1)");
+    await client.execute("INSERT INTO laundry_categories(id,owner_id,name,unit,unit_price) VALUES (1,1,'Service','piece',100)");
+    await client.execute("INSERT INTO orders(id,owner_id,customer_name,customer_phone,total_amount,payment_amount,order_number,tracking_token) VALUES (1,1,'Customer','254700000000',100,80,'LND000001','fixture-token')");
+    await client.execute("INSERT INTO laundry_items(id,laundry_category_id,order_id,quantity) VALUES (1,1,1,1)");
+    await client.execute("INSERT INTO payments(order_id,payment_method,amount) VALUES (1,'cash',25)");
+    await client.execute("INSERT INTO messages(order_id,recipient,status,template_name,payload) VALUES (1,'254700000000','unknown','order_created','{}')");
+    writeFileSync(mapping, JSON.stringify({ actorLabel: "fixture reviewer", assignments: [{ userId: 1, branchId: 1 }] }));
+    const preview = run();
+    expect(preview.status, preview.stderr).toBe(0);
+    expect((await client.execute("SELECT branch_id FROM orders WHERE id=1")).rows[0].branch_id).toBeNull();
+    const applied = run("--apply");
+    expect(applied.status, applied.stderr).toBe(0);
+    const output = JSON.parse(applied.stdout.slice(applied.stdout.indexOf("{")));
+    expect(output.branchScopedOperationsAvailable).toBe(false);
+    expect(output.mappedDatabase).not.toBe(database);
+    mappedDirectory = dirname(output.mappedDatabase);
+    mappedClient = createClient({ url: `file:${output.mappedDatabase}` });
+    expect((await client.execute("SELECT branch_id FROM orders WHERE id=1")).rows[0].branch_id).toBeNull();
+    expect((await mappedClient.execute("SELECT id,branch_id,tracking_token,total_amount,payment_amount FROM orders WHERE id=1")).rows).toMatchObject([{ id: 1, branch_id: 1, tracking_token: "fixture-token", total_amount: 100, payment_amount: 80 }]);
+    expect((await mappedClient.execute("SELECT status FROM messages")).rows).toMatchObject([{ status: "unknown" }]);
+    expect((await mappedClient.execute("SELECT amount FROM payments")).rows).toMatchObject([{ amount: 25 }]);
+    expect((await mappedClient.execute("SELECT count(*) AS n FROM tenancy_migration_runs")).rows[0].n).toBe(1);
+    await expect(mappedClient.execute("UPDATE orders SET branch_id=NULL WHERE id=1")).rejects.toThrow();
+    await expect(mappedClient.execute("UPDATE laundry_categories SET branch_id=2 WHERE id=1")).rejects.toThrow();
+    linkSync(database, join(dir, "hardlink.db"));
+    const hardlinked = run("--apply");
+    expect(hardlinked.status).not.toBe(0);
+    expect(hardlinked.stderr).toContain("without hard links");
+  } finally { mappedClient?.close(); client.close(); if (mappedDirectory) rmSync(mappedDirectory, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); }
+}, 60000);
