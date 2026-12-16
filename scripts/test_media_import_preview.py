@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -22,6 +23,16 @@ class PreviewTest(unittest.TestCase):
    path,target,manifest=self.fixture(Path(tmp));db=sqlite3.connect(path);db.execute('PRAGMA user_version=7');db.close()
    with self.assertRaises(ValueError):m.preview(path,target)
    report=m.preview(path,target,allow_fresh_copy=True);self.assertFalse(report['same_snapshot_digest']);self.assertIn('fresh_copy_ownership_baseline_not_compared',[v['reason'] for v in report['blockers']]);self.assertFalse(report['ready_for_cutover'])
+ def test_new_empty_quality_table_is_reconciled_but_blocked(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   path,target,_=self.fixture(Path(tmp))
+   with closing(sqlite3.connect(path)) as db, db: db.execute('CREATE TABLE unit_quality_events(id INTEGER,photo_url TEXT,photo_public_id TEXT)')
+   with self.assertRaises(ValueError):m.preview(path,target)
+   result=m.preview(path,target,allow_fresh_copy=True)
+   self.assertIn('quality_table_added_after_staging',[x['reason'] for x in result['blockers']])
+   self.assertFalse(result['ready_for_cutover'])
+   with closing(sqlite3.connect(path)) as db, db: db.execute("INSERT INTO unit_quality_events VALUES (3,'https://res.cloudinary.com/dce9cwtpw/image/upload/new.jpg','new')")
+   with self.assertRaises(ValueError):m.preview(path,target,allow_fresh_copy=True)
  def test_manifest_mismatch_or_unverified_rejected(self):
   with tempfile.TemporaryDirectory() as tmp:
    path,target,manifest=self.fixture(Path(tmp));manifest['objects'][0]['verified']=False;target.write_text(json.dumps(manifest))

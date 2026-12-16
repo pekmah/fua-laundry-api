@@ -45,13 +45,15 @@ def preview(sqlite_copy, manifest_file, allow_fresh_copy=False):
             manifest=json.load(stream,object_pairs_hook=unique_pairs)
         prefix=manifest.get('prefix',''); objects=manifest.get('objects')
         if type(manifest.get('source_sha256')) is not str or not re.fullmatch(r'[a-f0-9]{64}',manifest['source_sha256']): raise ValueError('Invalid staged source digest')
-        if type(manifest.get('version')) is not int or manifest.get('version')!=1 or manifest.get('account_id')!=stage.ACCOUNT or manifest.get('bucket')!=stage.BUCKET or (manifest.get('source_sha256')!=digest and not allow_fresh_copy) or manifest.get('skipped_tables')!=report['skipped_tables'] or manifest.get('complete') is not True or not re.fullmatch(r'migration-staging/[a-f0-9]{32}/',prefix) or not isinstance(objects,list): raise ValueError('Manifest does not match the source or destination')
+        quality_added = allow_fresh_copy and manifest.get('source_sha256') != digest and manifest.get('skipped_tables') == ['unit_quality_events'] and report['skipped_tables'] == []
+        if type(manifest.get('version')) is not int or manifest.get('version')!=1 or manifest.get('account_id')!=stage.ACCOUNT or manifest.get('bucket')!=stage.BUCKET or (manifest.get('source_sha256')!=digest and not allow_fresh_copy) or (manifest.get('skipped_tables')!=report['skipped_tables'] and not quality_added) or manifest.get('complete') is not True or not re.fullmatch(r'migration-staging/[a-f0-9]{32}/',prefix) or not isinstance(objects,list): raise ValueError('Manifest does not match the source or destination')
         if [x.get('reference_sha256') for x in objects] != list(refs): raise ValueError('Manifest is incomplete or not in inventory order')
         for obj in objects:
             ref=obj['reference_sha256']; rows=refs[ref]['rows']
             if obj.get('key')!=prefix+ref or obj.get('rows')!=rows or obj.get('verified') is not True or type(obj.get('bytes')) is not int or not 0<obj['bytes']<=stage.MAX_BYTES or obj.get('mime') not in ('image/jpeg','image/png','image/gif','image/webp') or type(obj.get('sha256')) is not str or not re.fullmatch(r'[a-f0-9]{64}',obj['sha256']) or any(r.get('table') not in ('images','unit_quality_events','messages') or not positive(r.get('id')) for r in rows) or not isinstance(obj.get('rows'),list) or any(not isinstance(r,dict) or not positive(r.get('id')) for r in obj['rows']): raise ValueError('Manifest contains invalid object evidence')
         entries=[]; conflicts=[]
         if manifest.get('source_sha256')!=digest: conflicts.append({'reason':'fresh_copy_ownership_baseline_not_compared'})
+        if quality_added: conflicts.append({'reason':'quality_table_added_after_staging'})
         db=sqlite3.connect('file:'+quote(str(source),safe='/')+'?mode=ro&immutable=1',uri=True)
         try:
             columns=lambda table:{r[1] for r in db.execute('PRAGMA table_info('+table+')')}
@@ -93,7 +95,7 @@ def preview(sqlite_copy, manifest_file, allow_fresh_copy=False):
                 if scope['state']!='assigned': conflicts.append({'table':row['table'],'id':row['id'],'reason':scope['state']})
             entries.append({'reference_sha256':ref,'key':obj['key'],'sha256':obj['sha256'],'bytes':obj['bytes'],'mime':obj['mime'],'rows':[dict(row,scope=scopes[(row['table'],row['id'])]) for row in rows]})
         if stage.file_digest(source)!=digest or any(Path(str(source)+s).exists() for s in ('-wal','-journal')): raise ValueError('Source changed during reconciliation')
-        return {'source_sha256':digest,'same_snapshot_digest':manifest.get('source_sha256')==digest,'account_id':stage.ACCOUNT,'bucket':stage.BUCKET,'prefix':prefix,'entries':entries,'blockers':conflicts,'ready_for_cutover':False,'r2_rechecked':False,'database_changed':False,'source_objects_changed':False,'skipped_tables':report['skipped_tables']}
+        return {'source_sha256':digest,'staged_source_sha256':manifest['source_sha256'],'staged_skipped_tables':manifest['skipped_tables'],'same_snapshot_digest':manifest.get('source_sha256')==digest,'account_id':stage.ACCOUNT,'bucket':stage.BUCKET,'prefix':prefix,'entries':entries,'blockers':conflicts,'ready_for_cutover':False,'r2_rechecked':False,'database_changed':False,'source_objects_changed':False,'skipped_tables':report['skipped_tables']}
     finally: os.close(lock_fd)
 
 
