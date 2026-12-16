@@ -47,7 +47,7 @@ export function createPrivateMediaRouter(store: PrivateObjectStore) {
     ? await db.select({id:privateMedia.id}).from(privateMedia).innerJoin(image,eq(privateMedia.imageId,image.id)).innerJoin(order,eq(image.orderId,order.id)).where(criteria)
     : await db.select({id:privateMedia.id}).from(privateMedia).innerJoin(qualityEvents,eq(privateMedia.qualityEventId,qualityEvents.id)).innerJoin(trackedUnits,eq(qualityEvents.unitId,trackedUnits.id)).innerJoin(laundryItem,eq(trackedUnits.laundryItemId,laundryItem.id)).innerJoin(order,eq(laundryItem.orderId,order.id)).where(criteria);
    if(!rows.length)return null;
-   if(!/^migration-staging\/[a-f0-9]{32}\/[a-f0-9]{64}$/.test(entry.objectKey)||!mimeTypes.has(entry.contentType)||!Number.isSafeInteger(entry.sizeBytes)||entry.sizeBytes<1||entry.sizeBytes>maxSize||!/^[a-f0-9]{64}$/.test(entry.sha256))return null;
+   if(!/^(?:migration-staging|private-uploads)\/[a-f0-9]{32}\/[a-f0-9]{64}$/.test(entry.objectKey)||!mimeTypes.has(entry.contentType)||!Number.isSafeInteger(entry.sizeBytes)||entry.sizeBytes<1||entry.sizeBytes>maxSize||!/^[a-f0-9]{64}$/.test(entry.sha256))return null;
    return {...entry,ownerId,branchId,orderId};
   };
   const entry=await lookup();if(!entry)return c.notFound();

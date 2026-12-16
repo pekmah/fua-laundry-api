@@ -16,6 +16,7 @@ import { generateOrderId, validatePhoneNumber } from "@/lib/utils";
 import { idempotencyKeyPattern, scopedOperationId } from "@/lib/idempotency";
 import { packingReadiness } from "@/routes/tracked-units/packing-readiness";
 import { customerTracking, customerUpdates } from "@/db/schema/customer-tracking";
+import { attachPrivateUpload } from '@/routes/private-media/private-upload';
 import { customerMilestones, recordMilestone } from "@/routes/customer-tracking/customer-events";
 
 import type { Create, GetOne, GetPublic, GetReport, List, ListLaundryItems, ListPayments, MakePayment, UpdateStatus } from "./orders.routes";
@@ -54,7 +55,10 @@ export const create: AppRouteHandler<Create> = async (c) => {
 
   // OpenWA fetches image URLs server-side. Only accept the configured app's
   // public Cloudinary upload location, never arbitrary internal URLs.
+  const pilot=c.get('privateMediaPilotAvailable' as never) === true;
+  const staged=(img:{url:string;publicId:string}) => pilot && img.url==='private://staged' && /^private-stage:[a-f0-9]{64}$/.test(img.publicId);
   if (images.some((img) => {
+    if(staged(img)) return false;
     try {
       const url = new URL(img.url);
       return url.protocol !== "https:" || url.hostname !== "res.cloudinary.com" || !url.pathname.startsWith("/dce9cwtpw/");
@@ -89,7 +93,13 @@ export const create: AppRouteHandler<Create> = async (c) => {
       await tx.insert(laundryItem).values(laundryItems.map((item, index) => ({ laundryCategoryId: item.laundryCategoryId, quantity: item.quantity, orderId: created.id, serviceName: categories[index]!.name, serviceUnit: categories[index]!.unit, unitPrice: categories[index]!.unitPrice })));
     }
     if (images.length) {
-      await tx.insert(image).values(images.map(img => ({ ...img, orderId: created.id })));
+      for(const img of images) {
+        const [saved]=await tx.insert(image).values({ ...img, orderId:created.id }).returning();
+        if(staged(img)) {
+          const attached=await attachPrivateUpload(tx,{id:img.publicId.slice('private-stage:'.length),actor:c.get('user') as unknown as {id:number;version?:number},branchId:null,target:{imageId:saved.id}});
+          await tx.update(image).set({url:`/private-media/${attached.id}`,publicId:`private:${attached.id}`}).where(eq(image.id,saved.id));
+        }
+      }
     }
     const trackingLink = env.TRACKING_BASE_URL ? `${env.TRACKING_BASE_URL.replace(/\/$/, "")}/#${created.trackingToken}` : undefined;
     await recordMilestone(tx, { orderId: created.id, orderNumber: created.orderNumber, phone: validatedPhoneNumber.phone, stage: "created", logId: createdLog.id, actorId: userId, trackingLink });

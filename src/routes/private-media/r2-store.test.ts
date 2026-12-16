@@ -1,5 +1,5 @@
 import { expect,it,vi } from 'vitest';
-import { createR2Store } from './r2-store';
+import { createR2Store,createR2UploadStore } from './r2-store';
 const config={accountId:'a'.repeat(32),bucket:'private-test',accessKeyId:'fixture',secretAccessKey:'fixture'};
 const key=`migration-staging/${'b'.repeat(32)}/${'c'.repeat(64)}`;
 function reader(chunks:number[][],length?:number){let destroyed=false;const body={async *[Symbol.asyncIterator](){for(const c of chunks)yield Uint8Array.from(c)},destroy(){destroyed=true}};return {send:async()=>({Body:body,ContentLength:length}) as any,get destroyed(){return destroyed}}}
@@ -7,3 +7,5 @@ it('streams bounded private bytes and rejects excess and length mismatch',async(
 it('rejects invalid keys, accounts and size before requesting object',async()=>{const fake=reader([[1]]);expect(()=>createR2Store({...config,accountId:'evil'},fake)).toThrow();await expect(createR2Store(config,fake).get('../secret',1)).rejects.toThrow();await expect(createR2Store(config,fake).get(key,21*1024*1024)).rejects.toThrow()});
 
 it('aborts and destroys a stalled body at the deadline',async()=>{vi.useFakeTimers();let release!:()=>void;let destroyed=false;const pending=new Promise<void>(resolve=>{release=resolve});const body={async *[Symbol.asyncIterator](){await pending;yield Uint8Array.of(1)},destroy(){destroyed=true;release()}};const fake={send:async()=>({Body:body}) as any};try{const result=createR2Store(config,fake).get(key,1);const assertion=expect(result).rejects.toThrow('Private object unavailable.');await vi.advanceTimersByTimeAsync(30001);await assertion;expect(destroyed).toBe(true)}finally{vi.useRealTimers()}});
+
+it('conditionally creates only private upload objects and sanitizes provider errors',async()=>{let seen:any;const writer={send:async(command:any)=>{seen=command.input;return {}}};const store=createR2UploadStore(config,writer,reader([[1]],1));const uploadKey=`private-uploads/${'a'.repeat(32)}/${'b'.repeat(64)}`;await store.putNew(uploadKey,Uint8Array.of(1),'image/png');expect(seen).toMatchObject({Bucket:config.bucket,Key:uploadKey,IfNoneMatch:'*'});await expect(store.putNew(key,Uint8Array.of(1),'image/png')).rejects.toThrow();const bad={send:async()=>{throw Error('secret provider error')}};await expect(createR2UploadStore(config,bad,reader([[1]],1)).putNew(uploadKey,Uint8Array.of(1),'image/png')).rejects.toThrow('Private upload unavailable.')});

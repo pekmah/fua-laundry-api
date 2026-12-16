@@ -68,7 +68,13 @@ try {
     loseNext = body.kind;
     return c.body(null, 204);
   });
-  fixture.use("*", async (c, next) => { c.set("branchOrderPilotAvailable", true); await next(); });
+  fixture.use("*", async (c, next) => { c.set("branchOrderPilotAvailable", true); c.set("privateMediaPilotAvailable" as never, true as never); await next(); });
+  // In-memory private-media store: fixture only, never connected to Cloudflare.
+  const [{createPrivateMediaRouter},{createPrivateUploadRouter}]=await Promise.all([import('@/routes/private-media/private-media'),import('@/routes/private-media/private-upload')]);
+  const media=new Map<string,Uint8Array>();
+  const store={putNew:async(key:string,data:Uint8Array)=>{if(media.has(key))throw new Error('Already exists');media.set(key,new Uint8Array(data))},get:async(key:string)=>media.get(key)??null,delete:async(key:string)=>{media.delete(key)}};
+  fixture.use('/private-media/*',authMiddleware);
+  fixture.route('/',createPrivateUploadRouter(store));fixture.route('/',createPrivateMediaRouter(store));
   fixture.use("/branches/*", authMiddleware);
   fixture.use("/branches/*", async (c, next) => {
     await next();
