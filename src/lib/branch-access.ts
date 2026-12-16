@@ -5,7 +5,7 @@ import { users } from "@/db/schema/auth";
 import { branchMemberships, branches, organisations } from "@/db/schema/tenancy";
 
 type BranchRole = typeof branchMemberships.$inferSelect.role;
-export type BranchPermission = "services:read" | "services:write" | "orders:read" | "orders:operational" | "orders:create" | "payments:write" | "orders:status" | "reports:read" | "scheduling:read" | "scheduling:write" | "units:read" | "units:write" | "staff:manage";
+export type BranchPermission = "services:read" | "services:write" | "orders:read" | "orders:operational" | "orders:create" | "payments:write" | "orders:status" | "reports:read" | "scheduling:read" | "scheduling:write" | "units:read" | "units:write" | "staff:manage" | "customer:manage";
 export type BranchActor = { id: number; version?: number };
 export type BranchAccess = { actorId: number; tokenVersion: number; branchId: number; organisationId: number; role: BranchRole; permission: BranchPermission };
 
@@ -25,6 +25,7 @@ const rolesForPermission: Record<BranchPermission, BranchRole[]> = {
   "units:read": ["owner", "manager", "processor"],
   "units:write": ["owner", "manager", "processor"],
   "staff:manage": ["owner"],
+  "customer:manage": ["owner", "manager"],
 };
 
 export function branchIdFromParam(raw: string | undefined): number {

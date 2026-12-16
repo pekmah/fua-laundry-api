@@ -21,8 +21,8 @@ for (const key of ["DATABASE_AUTH_TOKEN", "OPENWA_BASE_URL", "OPENWA_SESSION_ID"
 
 try {
   execFileSync("bun", ["run", "src/db/migrate.ts"], { stdio: "ignore", env: process.env });
-  const [{ default: db }, { users }, { organisations, branches, branchMemberships }, { laundryCategories }, { order, laundryItem }, { trackedUnits, qualityEvents }, { customerTracking }, { hashSync, genSaltSync }, { Hono }, { serve }, { default: app }, { default: branchOperations }, { default: parsedEnv }, { authMiddleware }, { default: inviteRegistration }, { createInvitationChallengeRouter }] = await Promise.all([
-    import("@/db"), import("@/db/schema/auth"), import("@/db/schema/tenancy"), import("@/db/schema/laundry-categories"), import("@/db/schema/order"), import("@/db/schema/tracked-units"), import("@/db/schema/customer-tracking"), import("bcrypt-ts"), import("hono"), import("@hono/node-server"), import("@/app"), import("@/routes/branch-operations/branch-operations.index"), import("@/env"), import("@/middlewares/auth"), import("@/routes/branch-operations/branch-invitation-registration"), import("@/routes/branch-operations/branch-invitation-challenge"),
+  const [{ default: db }, { users }, { organisations, branches, branchMemberships }, { laundryCategories }, { order, laundryItem }, { trackedUnits, qualityEvents }, { customerTracking }, { hashSync, genSaltSync }, { Hono }, { serve }, { default: app }, { default: branchOperations }, { default: parsedEnv }, { authMiddleware }, { default: inviteRegistration }, { createInvitationChallengeRouter }, { default: branchPublicTracking }, { dispatchBranchNotification }] = await Promise.all([
+    import("@/db"), import("@/db/schema/auth"), import("@/db/schema/tenancy"), import("@/db/schema/laundry-categories"), import("@/db/schema/order"), import("@/db/schema/tracked-units"), import("@/db/schema/customer-tracking"), import("bcrypt-ts"), import("hono"), import("@hono/node-server"), import("@/app"), import("@/routes/branch-operations/branch-operations.index"), import("@/env"), import("@/middlewares/auth"), import("@/routes/branch-operations/branch-invitation-registration"), import("@/routes/branch-operations/branch-invitation-challenge"), import("@/routes/branch-operations/branch-public-tracking"), import("@/routes/branch-operations/branch-notifications"),
   ]);
   if ([parsedEnv.OPENWA_BASE_URL, parsedEnv.OPENWA_SESSION_ID, parsedEnv.OPENWA_API_KEY, parsedEnv.TRACKING_BASE_URL, parsedEnv.SMTP_HOST, parsedEnv.SMTP_PORT, parsedEnv.SMTP_USER, parsedEnv.SMTP_PASSWORD, parsedEnv.SMTP_FROM, parsedEnv.DATABASE_AUTH_TOKEN].some(Boolean)) throw new Error("The local fixture refuses external integrations or database tokens.");
   await db.insert(users).values([{ id: 1, name: "Demo owner", email: "owner@laundrio.test", password: hashSync("DemoPass123!", genSaltSync(10)) }, { id: 2, name: "Other owner", email: "other@laundrio.test", password: hashSync("DemoPass123!", genSaltSync(10)) }]);
@@ -52,6 +52,12 @@ try {
     c.header("Cache-Control", "no-store");
     const code = syntheticMailbox.get(email); return code ? c.json({ code }) : c.text("Not found", 404);
   });
+  fixture.post("/__fixture/branch-dispatch", async c => {
+    if (!controlKey || c.req.header("X-Fixture-Control") !== controlKey) return c.text("Not found", 404);
+    const body = await c.req.json().catch(() => null) as { id?: unknown } | null;
+    if (typeof body?.id !== 'number' || !Number.isSafeInteger(body.id) || body.id < 1) return c.text("Invalid notification", 400);
+    return c.json(await dispatchBranchNotification(body.id, {send:async()=> 'accepted'}));
+  });
   let loseNext: "order" | "service_create" | "payment" | "order_status" | null = null;
   // Optional, authenticated local fault injection exercises a committed write
   // whose response is lost; this endpoint exists only in the fixture server.
@@ -78,6 +84,7 @@ try {
   });
   fixture.route("/", createInvitationChallengeRouter({ send: async ({ to, code }) => { if (!to.endsWith(".test")) throw new Error("Fixture mailbox only accepts synthetic addresses."); syntheticMailbox.set(to, code); } }, { allowEmail: email => email.endsWith(".test") }));
   fixture.route("/", inviteRegistration);
+  fixture.route("/", branchPublicTracking);
   fixture.use("/branch-invitations/accept", authMiddleware);
   fixture.use("/branch-invitations/resolve", authMiddleware);
   fixture.route("/", app);

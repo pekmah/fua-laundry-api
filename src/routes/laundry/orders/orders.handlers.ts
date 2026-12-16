@@ -248,11 +248,10 @@ export const getPublic: AppRouteHandler<GetPublic> = async (c) => {
     with: { laundryItems: { with: { laundryCategory: true } }, payments: true, logs: true, images: true },
   });
   c.header("Cache-Control", "no-store");
-  if (!found) return c.json({ message: "Order not found." }, HttpStatusCodes.NOT_FOUND);
+  if (!found || found.branchId !== null) return c.json({ message: "Order not found." }, HttpStatusCodes.NOT_FOUND);
   const [settings] = await db.select().from(customerTracking).where(eq(customerTracking.orderId, found.id));
-  // Older account-owned orders can predate tracking settings. A branch-owned
-  // order must have explicit enabled settings; missing settings fail closed.
-  if ((!settings && found.branchId !== null) || (settings && !settings.linkActive)) return c.json({ message: "Order not found." }, HttpStatusCodes.NOT_FOUND);
+  // Older account-owned orders may predate tracking settings.
+  if (settings && !settings.linkActive) return c.json({ message: "Order not found." }, HttpStatusCodes.NOT_FOUND);
   const events = (settings?.showMilestones ?? true) ? found.logs.filter(entry => customerMilestones[entry.stage]).map(entry => ({ stage: entry.stage, description: customerMilestones[entry.stage], createdAt: entry.createdAt })) : [];
   const updates = settings?.showEstimate ? await db.select().from(customerUpdates).where(and(eq(customerUpdates.orderId, found.id), eq(customerUpdates.kind, "estimate"))).orderBy(desc(customerUpdates.id)).limit(1) : [];
   const paid = found.payments.reduce((sum, item) => sum + item.amount, 0);

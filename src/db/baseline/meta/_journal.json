@@ -148,6 +148,20 @@
       "when": 1797430661045,
       "tag": "0020_invitation_mailbox_proof",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797431994713,
+      "tag": "0021_branch_customer_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1797432400393,
+      "tag": "0022_branch_notification_claim",
+      "breakpoints": true
     }
   ]
 }

@@ -7,7 +7,9 @@ import { z } from 'zod';
 import db from '@/db';
 import { adminAudit } from '@/db/schema/auth';
 import { idempotency, laundryItem, order } from '@/db/schema/order';
-import { machineLoads, machineLoadUnits, machines, scheduleRequests } from '@/db/schema/scheduling';
+import { machineLoads, machineLoadUnits, machines, scheduleRequests, scheduleForecasts, scheduleForecastOrders } from '@/db/schema/scheduling';
+import { branchForecastFingerprints } from '@/db/schema/branch-customer';
+import { branchForecastFingerprint } from './branch-forecast';
 import { branches } from '@/db/schema/tenancy';
 import { trackedUnits } from '@/db/schema/tracked-units';
 import { branchAccessStillAllowed, branchIdFromParam, resolveBranchAccess, type BranchActor } from '@/lib/branch-access';
@@ -25,6 +27,7 @@ const request = z.discriminatedUnion('action', [
   z.object({ action: z.literal('configure_unit'), orderId: id, unitId: id, programme, weightGrams: capacity, durationMinutes: z.number().int().min(1).max(1440), finishMinutes: z.number().int().min(0).max(10080), dueAt: z.iso.datetime({ offset: true }) }).strict(),
   z.object({ action: z.literal('start_load'), machineId: id, programme, durationMinutes: z.number().int().min(1).max(1440), totalGrams: z.number().int().positive().safe(), units: z.array(z.object({ unitId: id, reworkTaskId: id.nullable(), weightGrams: capacity }).strict()).min(1).max(200) }).strict(),
   z.object({ action: z.literal('finish_load'), loadId: id, outcome: z.enum(['completed', 'interrupted']), reason: z.string().trim().max(500).optional() }).strict(),
+  z.object({ action: z.literal('save_forecast') }).strict(),
 ]);
 export const branchSchedulingOperation = (branch: number) => `branch:${branch}:scheduling`;
 async function access(c: any, write: boolean) {
@@ -91,6 +94,13 @@ app.post('/branches/:branchId/scheduling', async c => {
       if (!selected) throw new HTTPException(409, { message: 'The proposed load changed. Refresh the schedule.' });
       const [saved] = await tx.insert(machineLoads).values({ ownerId: a.actorId, branchId: a.branchId, machineId: selected.machineId, programme: selected.programme, durationMinutes: data.durationMinutes, startedAt: new Date(now) }).returning();
       await tx.insert(machineLoadUnits).values(selected.units.map(u => ({ loadId: saved.id, unitId: u.unitId, reworkTaskId: u.reworkTaskId, weightGrams: u.weightGrams }))); target = `machine_load:${saved.id}`;
+    } else if (data.action === 'save_forecast') {
+      const plan = await snapshot(tx, a.actorId, Date.now(), a.branchId);
+      const fingerprint = await branchForecastFingerprint(tx, a.branchId);
+      const [saved] = await tx.insert(scheduleForecasts).values({ ownerId:a.actorId,branchId:a.branchId }).returning();
+      await tx.insert(branchForecastFingerprints).values({ forecastId:saved.id,branchId:a.branchId,fingerprint });
+      if(plan.orders.length) await tx.insert(scheduleForecastOrders).values(plan.orders.map(row=>({ forecastId:saved.id,orderId:row.orderId,dueAt:row.dueAt===null?null:new Date(row.dueAt),dueEstimate:row.estimate===null?null:new Date(row.estimate),arrivalEstimate:plan.arrivalOrders.find(o=>o.orderId===row.orderId)?.estimate == null ? null : new Date(plan.arrivalOrders.find(o=>o.orderId===row.orderId)!.estimate!) })));
+      target = `forecast:${saved.id}`;
     } else {
       const [row] = await tx.select({ load: machineLoads }).from(machineLoads).innerJoin(machines, eq(machineLoads.machineId, machines.id)).where(and(eq(machineLoads.id, data.loadId), eq(machineLoads.branchId, a.branchId), eq(machines.branchId, a.branchId)));
       if (!row) throw new HTTPException(404, { message: 'Load not found.' });

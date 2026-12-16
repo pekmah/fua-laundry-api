@@ -22,6 +22,7 @@ import type { AppBindings } from "@/lib/types";
 import branchTracking, { scanDTO, trackingOperation } from "./branch-tracking";
 import branchScheduling, { branchSchedulingOperation } from "./branch-scheduling";
 import branchStaff, { staffOperation } from "./branch-staff";
+import branchCustomer, { branchCustomerOperation, queueBranchUpdate } from "./branch-customer";
 import { unitScans, unitLabelPrintRequests, unitLabels, trackedUnits } from "@/db/schema/tracked-units";
 
 // Intentionally not mounted in app.ts. These operations are a development slice,
@@ -61,8 +62,8 @@ const orderInput = z.object({
     expectedUnitPrice: z.number().int().nonnegative().safe(),
   }).strict()).min(1).max(100),
 }).strict();
-const orderRecoveryInput = z.object({ kind: z.enum(["order", "service_create", "payment", "order_status", "tracking", "scheduling", "staff"]).default("order"), key: z.string().regex(idempotencyKeyPattern), orderId: z.number().int().positive().safe().optional() }).strict().superRefine((value, ctx) => {
-  const needsOrder = value.kind === "payment" || value.kind === "order_status" || value.kind === "tracking";
+const orderRecoveryInput = z.object({ kind: z.enum(["order", "service_create", "payment", "order_status", "tracking", "scheduling", "staff", "customer"]).default("order"), key: z.string().regex(idempotencyKeyPattern), orderId: z.number().int().positive().safe().optional() }).strict().superRefine((value, ctx) => {
+  const needsOrder = value.kind === "payment" || value.kind === "order_status" || value.kind === "tracking" || value.kind === "customer";
   if (needsOrder !== (value.orderId !== undefined)) ctx.addIssue({ code: "custom", message: "A valid order is required for this operation." });
 });
 const orderOperation = (branchId: number) => `branch:${branchId}:order:create`;
@@ -263,7 +264,8 @@ app.post("/branches/:branchId/orders/:orderId/payments", async c => {
     if (previous.length === 0 && found.status === "created") {
       await tx.update(order).set({ status: "processing" }).where(and(eq(order.id, orderId), eq(order.branchId, access.branchId)));
       const [entry] = await tx.insert(log).values({ orderId, stage: "processing", description: `KES ${input.data.amount} payment recorded and order is processing.` }).returning();
-      await tx.insert(customerUpdates).values({ orderId, kind: "milestone", sourceLogId: entry.id, actorId: access.actorId });
+      const [update] = await tx.insert(customerUpdates).values({ orderId, kind: "milestone", sourceLogId: entry.id, actorId: access.actorId }).returning();
+      await queueBranchUpdate(tx, access.branchId, orderId, update.id, 'milestone');
     }
     await tx.insert(adminAudit).values({ actorId: access.actorId, action: "branch_payment.create", target: `order:${orderId}`, details: JSON.stringify({ branchId: access.branchId, paymentId: created.id, amount: created.amount }) });
     await tx.insert(idempotency).values({ ...key, resourceId: created.id });
@@ -306,7 +308,8 @@ app.post("/branches/:branchId/orders/:orderId/status", async c => {
     }
     const [updated] = await tx.update(order).set({ status: input.data.status }).where(and(eq(order.id, orderId), eq(order.branchId, access.branchId))).returning({ id: order.id, status: order.status });
     const [entry] = await tx.insert(log).values({ orderId, stage: input.data.status, description: input.data.status === "completed" ? "Order completed and ready for pickup." : "Order collected by customer." }).returning();
-    await tx.insert(customerUpdates).values({ orderId, kind: "milestone", sourceLogId: entry.id, actorId: access.actorId });
+    const [update] = await tx.insert(customerUpdates).values({ orderId, kind: "milestone", sourceLogId: entry.id, actorId: access.actorId }).returning();
+    await queueBranchUpdate(tx, access.branchId, orderId, update.id, 'milestone');
     await tx.insert(adminAudit).values({ actorId: access.actorId, action: "branch_order.status", target: `order:${orderId}`, details: JSON.stringify({ branchId: access.branchId, status: updated.status }) });
     await tx.insert(idempotency).values({ ...key, resourceId: orderId });
     return updated;
@@ -319,9 +322,9 @@ app.post("/branches/:branchId/orders/:orderId/status", async c => {
 app.post("/branches/:branchId/operations/resolve", async c => {
   const input = orderRecoveryInput.safeParse(await c.req.json().catch(() => null));
   if (!input.success) throw new HTTPException(422, { message: "Invalid operation details." });
-  const permission: BranchPermission = input.data.kind === "order" ? "orders:create" : input.data.kind === "service_create" ? "services:write" : input.data.kind === "payment" ? "payments:write" : input.data.kind === "scheduling" ? "scheduling:write" : input.data.kind === "tracking" ? "units:write" : input.data.kind === "staff" ? "staff:manage" : "orders:status";
+  const permission: BranchPermission = input.data.kind === "order" ? "orders:create" : input.data.kind === "service_create" ? "services:write" : input.data.kind === "payment" ? "payments:write" : input.data.kind === "scheduling" ? "scheduling:write" : input.data.kind === "tracking" ? "units:write" : input.data.kind === "staff" ? "staff:manage" : input.data.kind === "customer" ? "customer:manage" : "orders:status";
   const access = await accessFor(c, permission);
-  const operation = input.data.kind === "order" ? orderOperation(access.branchId) : input.data.kind === "service_create" ? `branch:${access.branchId}:service:create:new` : input.data.kind === "payment" ? paymentOperation(access.branchId, input.data.orderId!) : input.data.kind === "tracking" ? trackingOperation(access.branchId, input.data.orderId!) : input.data.kind === "scheduling" ? branchSchedulingOperation(access.branchId) : input.data.kind === "staff" ? staffOperation(access.branchId) : statusOperation(access.branchId, input.data.orderId!);
+  const operation = input.data.kind === "order" ? orderOperation(access.branchId) : input.data.kind === "service_create" ? `branch:${access.branchId}:service:create:new` : input.data.kind === "payment" ? paymentOperation(access.branchId, input.data.orderId!) : input.data.kind === "tracking" ? trackingOperation(access.branchId, input.data.orderId!) : input.data.kind === "scheduling" ? branchSchedulingOperation(access.branchId) : input.data.kind === "staff" ? staffOperation(access.branchId) : input.data.kind === "customer" ? branchCustomerOperation(access.branchId,input.data.orderId!) : statusOperation(access.branchId, input.data.orderId!);
   const requestId = scopedOperationId(access.actorId, operation, input.data.key);
   const result = await db.transaction(async tx => {
     const [allowed] = await tx.select({ id: branches.id }).from(branches).where(and(eq(branches.id, access.branchId), branchAccessStillAllowed(access))).limit(1);
@@ -359,6 +362,7 @@ app.post("/branches/:branchId/operations/resolve", async c => {
       }
       return prior.resourceId === input.data.orderId ? { state: "committed" as const, orderId: input.data.orderId } : { state: "committed_unavailable" as const };
     }
+    if (input.data.kind === "customer") return prior.resourceId === input.data.orderId ? {state:"committed" as const,orderId:input.data.orderId} : {state:"committed_unavailable" as const};
     if (input.data.kind === "order_status") {
       return prior.resourceId === input.data.orderId ? { state: "committed" as const, orderId: input.data.orderId } : { state: "committed_unavailable" as const };
     }
@@ -375,7 +379,7 @@ app.post("/branches/:branchId/operations/resolve-outcome", async c => {
   const input = orderRecoveryInput.safeParse(await c.req.json().catch(() => null));
   if (!input.success) throw new HTTPException(422, { message: "Invalid operation details." });
   const access = await accessFor(c, "orders:operational");
-  const operation = input.data.kind === "order" ? orderOperation(access.branchId) : input.data.kind === "service_create" ? `branch:${access.branchId}:service:create:new` : input.data.kind === "payment" ? paymentOperation(access.branchId, input.data.orderId!) : input.data.kind === "tracking" ? trackingOperation(access.branchId, input.data.orderId!) : input.data.kind === "scheduling" ? branchSchedulingOperation(access.branchId) : input.data.kind === "staff" ? staffOperation(access.branchId) : statusOperation(access.branchId, input.data.orderId!);
+  const operation = input.data.kind === "order" ? orderOperation(access.branchId) : input.data.kind === "service_create" ? `branch:${access.branchId}:service:create:new` : input.data.kind === "payment" ? paymentOperation(access.branchId, input.data.orderId!) : input.data.kind === "tracking" ? trackingOperation(access.branchId, input.data.orderId!) : input.data.kind === "scheduling" ? branchSchedulingOperation(access.branchId) : input.data.kind === "staff" ? staffOperation(access.branchId) : input.data.kind === "customer" ? branchCustomerOperation(access.branchId,input.data.orderId!) : statusOperation(access.branchId, input.data.orderId!);
   const requestId = scopedOperationId(access.actorId, operation, input.data.key);
   const result = await db.transaction(async tx => {
     const [allowed] = await tx.select({ id: branches.id }).from(branches).where(and(eq(branches.id, access.branchId), branchAccessStillAllowed(access))).limit(1);
@@ -478,4 +482,5 @@ app.get("/branches/:branchId/orders/:orderId", async c => {
 app.route("/", branchTracking);
 app.route("/", branchScheduling);
 app.route("/", branchStaff);
+app.route("/", branchCustomer);
 export default app;

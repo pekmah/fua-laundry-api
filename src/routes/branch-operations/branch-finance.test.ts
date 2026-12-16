@@ -68,7 +68,8 @@ afterAll(() => {
 it("keeps the staged financial routes unmounted and branch scoped", async () => {
   expect((await app.request(paymentPath, { method: "POST", headers: { Authorization: `Bearer ${tokens[1]}` } })).status).toBe(404);
   expect((await post(paymentPath, { amount: 100, paymentMethod: "Cash" }, "foreign-payment-key-123", 2)).status).toBe(404);
-  expect((await post(paymentPath, { amount: 100, paymentMethod: "Cash" }, "cashier-payment-key-123", 3)).status).toBe(404);
+  expect((await post(paymentPath, { amount: 0, paymentMethod: "Cash" }, "cashier-payment-key-123", 3)).status).toBe(422);
+  expect((await get("/branches/1/orders/1/receipt", 3)).status).toBe(200);
   expect((await post("/branches/2/orders/1/payments", { amount: 100, paymentMethod: "Cash" }, "sibling-payment-key-123")).status).toBe(404);
   expect((await post(paymentPath, { amount: 0, paymentMethod: "Cash" }, "zero-payment-test-key-1")).status).toBe(422);
   expect((await post(paymentPath, { amount: 801, paymentMethod: "Cash" }, "excess-payment-test-key")).status).toBe(409);

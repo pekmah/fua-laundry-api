@@ -1,0 +1,1 @@
+ALTER TABLE `branch_customer_notifications` ADD `claimed_at` integer;
