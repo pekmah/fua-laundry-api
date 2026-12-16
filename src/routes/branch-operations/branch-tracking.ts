@@ -33,7 +33,7 @@ const scanDTO = (scan: typeof unitScans.$inferSelect) => ({ id: scan.id, result:
 async function access(c: any, write: boolean) {
   const actor = c.get("user") as BranchActor | undefined;
   if (!actor) throw new HTTPException(401, { message: "Authentication required." });
-  return resolveBranchAccess(actor, branchIdFromParam(c.req.param("branchId")), write ? "orders:status" : "orders:read");
+  return resolveBranchAccess(actor, branchIdFromParam(c.req.param("branchId")), write ? "units:write" : "units:read");
 }
 function orderId(c: any) {
   const value = c.req.param("orderId");

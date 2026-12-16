@@ -21,8 +21,8 @@ for (const key of ["DATABASE_AUTH_TOKEN", "OPENWA_BASE_URL", "OPENWA_SESSION_ID"
 
 try {
   execFileSync("bun", ["run", "src/db/migrate.ts"], { stdio: "ignore", env: process.env });
-  const [{ default: db }, { users }, { organisations, branches, branchMemberships }, { laundryCategories }, { order, laundryItem }, { trackedUnits, qualityEvents }, { customerTracking }, { hashSync, genSaltSync }, { Hono }, { serve }, { default: app }, { default: branchOperations }, { default: parsedEnv }, { authMiddleware }] = await Promise.all([
-    import("@/db"), import("@/db/schema/auth"), import("@/db/schema/tenancy"), import("@/db/schema/laundry-categories"), import("@/db/schema/order"), import("@/db/schema/tracked-units"), import("@/db/schema/customer-tracking"), import("bcrypt-ts"), import("hono"), import("@hono/node-server"), import("@/app"), import("@/routes/branch-operations/branch-operations.index"), import("@/env"), import("@/middlewares/auth"),
+  const [{ default: db }, { users }, { organisations, branches, branchMemberships }, { laundryCategories }, { order, laundryItem }, { trackedUnits, qualityEvents }, { customerTracking }, { hashSync, genSaltSync }, { Hono }, { serve }, { default: app }, { default: branchOperations }, { default: parsedEnv }, { authMiddleware }, { default: inviteRegistration }, { createInvitationChallengeRouter }] = await Promise.all([
+    import("@/db"), import("@/db/schema/auth"), import("@/db/schema/tenancy"), import("@/db/schema/laundry-categories"), import("@/db/schema/order"), import("@/db/schema/tracked-units"), import("@/db/schema/customer-tracking"), import("bcrypt-ts"), import("hono"), import("@hono/node-server"), import("@/app"), import("@/routes/branch-operations/branch-operations.index"), import("@/env"), import("@/middlewares/auth"), import("@/routes/branch-operations/branch-invitation-registration"), import("@/routes/branch-operations/branch-invitation-challenge"),
   ]);
   if ([parsedEnv.OPENWA_BASE_URL, parsedEnv.OPENWA_SESSION_ID, parsedEnv.OPENWA_API_KEY, parsedEnv.TRACKING_BASE_URL, parsedEnv.SMTP_HOST, parsedEnv.SMTP_PORT, parsedEnv.SMTP_USER, parsedEnv.SMTP_PASSWORD, parsedEnv.SMTP_FROM, parsedEnv.DATABASE_AUTH_TOKEN].some(Boolean)) throw new Error("The local fixture refuses external integrations or database tokens.");
   await db.insert(users).values([{ id: 1, name: "Demo owner", email: "owner@laundrio.test", password: hashSync("DemoPass123!", genSaltSync(10)) }, { id: 2, name: "Other owner", email: "other@laundrio.test", password: hashSync("DemoPass123!", genSaltSync(10)) }]);
@@ -43,6 +43,15 @@ try {
   await db.insert(qualityEvents).values({ unitId: sampleUnit.id, kind: "pass", recordedBy: 1 });
   await db.insert(customerTracking).values({ orderId: sample.id, linkActive: false, notificationsEnabled: false });
   const fixture = new Hono();
+  const syntheticMailbox = new Map<string, string>();
+  fixture.post("/__fixture/mail-code", async c => {
+    if (!controlKey || c.req.header("X-Fixture-Control") !== controlKey) return c.text("Not found", 404);
+    const body = await c.req.json().catch(() => null) as { email?: unknown } | null;
+    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (!email.endsWith(".test")) return c.text("Not found", 404);
+    c.header("Cache-Control", "no-store");
+    const code = syntheticMailbox.get(email); return code ? c.json({ code }) : c.text("Not found", 404);
+  });
   let loseNext: "order" | "service_create" | "payment" | "order_status" | null = null;
   // Optional, authenticated local fault injection exercises a committed write
   // whose response is lost; this endpoint exists only in the fixture server.
@@ -60,6 +69,17 @@ try {
     const matches = c.req.method === "POST" && ((loseNext === "order" && /^\/branches\/\d+\/orders$/.test(c.req.path)) || (loseNext === "service_create" && /^\/branches\/\d+\/services$/.test(c.req.path)) || (loseNext === "payment" && /^\/branches\/\d+\/orders\/\d+\/payments$/.test(c.req.path)) || (loseNext === "order_status" && /^\/branches\/\d+\/orders\/\d+\/status$/.test(c.req.path)));
     if (matches && (c.res.status === 201 || c.res.status === 200)) { loseNext = null; c.res = c.text("Response interrupted by local fixture", 503); }
   });
+  // Fixture-only signup requires a valid invitation; generic development
+  // signup is disabled here even though NODE_ENV is test.
+  fixture.use("*", async (c, next) => {
+    const route = new URL(c.req.url).pathname.replace(/\/+$/, "") || "/";
+    if (route === "/auth/signup") return c.json({ message: "Registration is closed." }, 403);
+    await next();
+  });
+  fixture.route("/", createInvitationChallengeRouter({ send: async ({ to, code }) => { if (!to.endsWith(".test")) throw new Error("Fixture mailbox only accepts synthetic addresses."); syntheticMailbox.set(to, code); } }, { allowEmail: email => email.endsWith(".test") }));
+  fixture.route("/", inviteRegistration);
+  fixture.use("/branch-invitations/accept", authMiddleware);
+  fixture.use("/branch-invitations/resolve", authMiddleware);
   fixture.route("/", app);
   fixture.route("/", branchOperations);
   const server = serve({ fetch: fixture.fetch, hostname: "127.0.0.1", port: requestedPort });

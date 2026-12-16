@@ -21,6 +21,7 @@ import { packingReadiness } from "@/routes/tracked-units/packing-readiness";
 import type { AppBindings } from "@/lib/types";
 import branchTracking, { scanDTO, trackingOperation } from "./branch-tracking";
 import branchScheduling, { branchSchedulingOperation } from "./branch-scheduling";
+import branchStaff, { staffOperation } from "./branch-staff";
 import { unitScans, unitLabelPrintRequests, unitLabels, trackedUnits } from "@/db/schema/tracked-units";
 
 // Intentionally not mounted in app.ts. These operations are a development slice,
@@ -60,7 +61,7 @@ const orderInput = z.object({
     expectedUnitPrice: z.number().int().nonnegative().safe(),
   }).strict()).min(1).max(100),
 }).strict();
-const orderRecoveryInput = z.object({ kind: z.enum(["order", "service_create", "payment", "order_status", "tracking", "scheduling"]).default("order"), key: z.string().regex(idempotencyKeyPattern), orderId: z.number().int().positive().safe().optional() }).strict().superRefine((value, ctx) => {
+const orderRecoveryInput = z.object({ kind: z.enum(["order", "service_create", "payment", "order_status", "tracking", "scheduling", "staff"]).default("order"), key: z.string().regex(idempotencyKeyPattern), orderId: z.number().int().positive().safe().optional() }).strict().superRefine((value, ctx) => {
   const needsOrder = value.kind === "payment" || value.kind === "order_status" || value.kind === "tracking";
   if (needsOrder !== (value.orderId !== undefined)) ctx.addIssue({ code: "custom", message: "A valid order is required for this operation." });
 });
@@ -165,6 +166,23 @@ app.get("/branches/:branchId/orders", async c => {
   if (rows.some(row => !Number.isSafeInteger(row.totalAmount) || row.totalAmount < 0 || !Number.isSafeInteger(row.paymentAmount) || row.paymentAmount < 0)) throw new HTTPException(409, { message: "The financial totals need review." });
   const items = rows.slice(0, pageSize);
   return c.json({ items, nextBefore: rows.length > pageSize ? items[items.length - 1].id : null });
+});
+
+// Processors need order identity and progress, not customer or financial data.
+app.get("/branches/:branchId/operational-orders", async c => {
+  const access = await accessFor(c, "orders:operational");
+  const before = positiveId(c.req.query("before"));
+  const rows = await db.select({ id: order.id, orderNumber: order.orderNumber, status: order.status, createdAt: order.createdAt }).from(order)
+    .where(and(eq(order.branchId, access.branchId), before === undefined ? undefined : lt(order.id, before), branchAccessStillAllowed(access))).orderBy(desc(order.id)).limit(pageSize + 1);
+  const items = rows.slice(0, pageSize);
+  return c.json({ items, nextBefore: rows.length > pageSize ? items[items.length - 1].id : null });
+});
+app.get("/branches/:branchId/operational-orders/:orderId", async c => {
+  const access = await accessFor(c, "orders:operational"), id = positiveId(c.req.param("orderId"));
+  if (!id) throw new HTTPException(404, { message: "Order not found." });
+  const [found] = await db.select({ id: order.id, orderNumber: order.orderNumber, status: order.status, createdAt: order.createdAt }).from(order).where(and(eq(order.id, id), eq(order.branchId, access.branchId), branchAccessStillAllowed(access))).limit(1);
+  if (!found) throw new HTTPException(404, { message: "Order not found." });
+  return c.json(found);
 });
 
 app.post("/branches/:branchId/orders", async c => {
@@ -301,9 +319,9 @@ app.post("/branches/:branchId/orders/:orderId/status", async c => {
 app.post("/branches/:branchId/operations/resolve", async c => {
   const input = orderRecoveryInput.safeParse(await c.req.json().catch(() => null));
   if (!input.success) throw new HTTPException(422, { message: "Invalid operation details." });
-  const permission: BranchPermission = input.data.kind === "order" ? "orders:create" : input.data.kind === "service_create" ? "services:write" : input.data.kind === "payment" ? "payments:write" : input.data.kind === "scheduling" ? "scheduling:write" : "orders:status";
+  const permission: BranchPermission = input.data.kind === "order" ? "orders:create" : input.data.kind === "service_create" ? "services:write" : input.data.kind === "payment" ? "payments:write" : input.data.kind === "scheduling" ? "scheduling:write" : input.data.kind === "tracking" ? "units:write" : input.data.kind === "staff" ? "staff:manage" : "orders:status";
   const access = await accessFor(c, permission);
-  const operation = input.data.kind === "order" ? orderOperation(access.branchId) : input.data.kind === "service_create" ? `branch:${access.branchId}:service:create:new` : input.data.kind === "payment" ? paymentOperation(access.branchId, input.data.orderId!) : input.data.kind === "tracking" ? trackingOperation(access.branchId, input.data.orderId!) : input.data.kind === "scheduling" ? branchSchedulingOperation(access.branchId) : statusOperation(access.branchId, input.data.orderId!);
+  const operation = input.data.kind === "order" ? orderOperation(access.branchId) : input.data.kind === "service_create" ? `branch:${access.branchId}:service:create:new` : input.data.kind === "payment" ? paymentOperation(access.branchId, input.data.orderId!) : input.data.kind === "tracking" ? trackingOperation(access.branchId, input.data.orderId!) : input.data.kind === "scheduling" ? branchSchedulingOperation(access.branchId) : input.data.kind === "staff" ? staffOperation(access.branchId) : statusOperation(access.branchId, input.data.orderId!);
   const requestId = scopedOperationId(access.actorId, operation, input.data.key);
   const result = await db.transaction(async tx => {
     const [allowed] = await tx.select({ id: branches.id }).from(branches).where(and(eq(branches.id, access.branchId), branchAccessStillAllowed(access))).limit(1);
@@ -321,6 +339,7 @@ app.post("/branches/:branchId/operations/resolve", async c => {
       if (!target) return { state: "committed_unavailable" as const };
     }
     if (input.data.kind === "scheduling") return prior.resourceId === access.branchId ? { state: "committed" as const } : { state: "committed_unavailable" as const };
+    if (input.data.kind === "staff") return prior.resourceId < 0 ? { state: "committed" as const, invitationId: -prior.resourceId, secretUnavailable: true } : prior.resourceId === access.branchId ? { state: "committed" as const } : { state: "committed_unavailable" as const };
     if (input.data.kind === "service_create") {
       const [found] = await tx.select({ serviceId: laundryCategories.id }).from(laundryCategories).where(and(eq(laundryCategories.id, prior.resourceId), eq(laundryCategories.branchId, access.branchId))).limit(1);
       return found ? { state: "committed" as const, ...found } : { state: "committed_unavailable" as const };
@@ -349,8 +368,27 @@ app.post("/branches/:branchId/operations/resolve", async c => {
   return c.json(result);
 });
 
+// A downgraded member may no longer have permission to inspect the original
+// resource, but must still be able to fence their own delayed request. This
+// response deliberately reveals only the outcome, never resource details.
+app.post("/branches/:branchId/operations/resolve-outcome", async c => {
+  const input = orderRecoveryInput.safeParse(await c.req.json().catch(() => null));
+  if (!input.success) throw new HTTPException(422, { message: "Invalid operation details." });
+  const access = await accessFor(c, "orders:operational");
+  const operation = input.data.kind === "order" ? orderOperation(access.branchId) : input.data.kind === "service_create" ? `branch:${access.branchId}:service:create:new` : input.data.kind === "payment" ? paymentOperation(access.branchId, input.data.orderId!) : input.data.kind === "tracking" ? trackingOperation(access.branchId, input.data.orderId!) : input.data.kind === "scheduling" ? branchSchedulingOperation(access.branchId) : input.data.kind === "staff" ? staffOperation(access.branchId) : statusOperation(access.branchId, input.data.orderId!);
+  const requestId = scopedOperationId(access.actorId, operation, input.data.key);
+  const result = await db.transaction(async tx => {
+    const [allowed] = await tx.select({ id: branches.id }).from(branches).where(and(eq(branches.id, access.branchId), branchAccessStillAllowed(access))).limit(1);
+    if (!allowed) throw new HTTPException(404, { message: "Branch not found." });
+    const [prior] = await tx.select().from(idempotency).where(eq(idempotency.id, requestId));
+    if (!prior) { await tx.insert(idempotency).values({ id: requestId, requestHash: abandonedRequestHash, resourceId: 0 }); return { state: "not_committed" as const }; }
+    return { state: prior.requestHash === abandonedRequestHash ? "not_committed" as const : "committed" as const };
+  });
+  return c.json(result);
+});
+
 app.get("/branches/:branchId/orders/:orderId/readiness", async c => {
-  const access = await accessFor(c, "orders:read");
+  const access = await accessFor(c, "orders:operational");
   const orderId = positiveId(c.req.param("orderId"));
   if (!orderId) throw new HTTPException(404, { message: "Order not found." });
   // Drizzle's libSQL transaction helper always starts a write transaction.
@@ -439,4 +477,5 @@ app.get("/branches/:branchId/orders/:orderId", async c => {
 
 app.route("/", branchTracking);
 app.route("/", branchScheduling);
+app.route("/", branchStaff);
 export default app;

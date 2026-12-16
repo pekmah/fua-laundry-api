@@ -8,6 +8,7 @@ import db from "@/db";
 import { users } from "@/db/schema/auth";
 import { ZOD_ERROR_CODES, ZOD_ERROR_MESSAGES } from "@/lib/constants";
 import { isEmailConflict, normalizeEmail } from "@/lib/email-identity";
+import { branchMemberships } from "@/db/schema/tenancy";
 
 import type { GetOneRoute, ListRoute, PatchRoute, RemoveRoute } from "./users.routes";
 
@@ -68,6 +69,11 @@ export const patch: AppRouteHandler<PatchRoute> = async (c) => {
   try {
     [task] = await db.transaction(async (tx) => {
       if (updates.email) {
+        const [current] = await tx.select({ email: users.email }).from(users).where(eq(users.id, id));
+        if (current && normalizeEmail(current.email) !== updates.email) {
+          const [membership] = await tx.select({ id: branchMemberships.id }).from(branchMemberships).where(eq(branchMemberships.userId, id)).limit(1);
+          if (membership) throw new HTTPException(409, { message: "Branch account email changes require a verified transfer." });
+        }
         const collision = await tx.query.users.findFirst({ where: and(ne(users.id, id), sql`lower(trim(${users.email})) = ${updates.email}`) });
         if (collision) throw new HTTPException(409, { message: "An account with this email already exists" });
       }

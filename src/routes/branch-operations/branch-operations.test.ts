@@ -102,7 +102,7 @@ it("returns only branch-assigned records for authorized colleagues without priva
   expect((await get("/branches/2/orders", 2)).status).toBe(404);
   expect((await get("/branches/3/orders", 1)).status).toBe(404);
   expect((await get("/branches/1/orders", 3)).status).toBe(404);
-  expect((await get("/branches/1/orders", 4)).status).toBe(404);
+  expect((await get("/branches/1/orders", 4)).status).toBe(200);
   expect((await get("/branches/01/orders", 1)).status).toBe(404);
   expect((await get("/branches/1/orders?before=0", 1)).status).toBe(400);
   expect((await (await get("/branches/1/orders?before=2", 1)).json()).items.map((item: any) => item.id)).toEqual([1]);
@@ -178,7 +178,7 @@ it("rejects foreign, unassigned and unsafe order inputs without partial records"
   expect((await mutate(path, 1, "POST", "unmapped-service-key-123", { ...input, laundryItems: [{ laundryCategoryId: 5, quantity: 1, expectedUnitPrice: 500 }] })).status).toBe(400);
   expect((await mutate(path, 1, "POST", "fake-order-branch-key-123", { ...input, branchId: 2 })).status).toBe(422);
   expect((await mutate(path, 1, "POST", "order-with-images-key-123", { ...input, images: [] })).status).toBe(422);
-  expect((await mutate(path, 4, "POST", "cashier-order-create-key", input)).status).toBe(404);
+  expect((await mutate(path, 4, "POST", "cashier-order-create-key", input)).status).toBe(400);
   expect((await db.select().from(order)).length).toBe(count);
 });
 
@@ -242,7 +242,7 @@ it("keeps branch business records out of legacy platform administrator views", a
 });
 
 it("rechecks membership and session state inside the data query", async () => {
-  const access = await resolveBranchAccess({ id: 2, version: 0 }, 1, "orders:read");
+  const access = await resolveBranchAccess({ id: 2, version: 0 }, 1, "orders:status");
   const read = () => db.select({ id: order.id }).from(order).where(and(eq(order.branchId, 1), branchAccessStillAllowed(access)));
   expect((await read()).length).toBeGreaterThanOrEqual(2);
   await db.update(branchMemberships).set({ active: false }).where(and(eq(branchMemberships.userId, 2), eq(branchMemberships.branchId, 1)));

@@ -6,9 +6,10 @@ import db from "@/db";
 import { adminAudit, users } from "@/db/schema/auth";
 import { laundryCategories } from "@/db/schema/laundry-categories";
 import { log, message, order, payment } from "@/db/schema/order";
+import { branchMemberships } from "@/db/schema/tenancy";
 import { createRouter } from "@/lib/create-app";
 import { messagePermitted } from "@/lib/message-preferences";
-import { isEmailConflict } from "@/lib/email-identity";
+import { isEmailConflict, normalizeEmail } from "@/lib/email-identity";
 import { isPricingConflict } from "@/lib/pricing-conflict";
 
 const app = createRouter();
@@ -81,7 +82,9 @@ app.patch("/admin/users/:id", async c => {
     const result = await db.transaction(async tx => {
       const existing = await tx.query.users.findFirst({ where: eq(users.id, id) });
       if (!existing) return "missing" as const;
-      if (input.data.email && input.data.email !== existing.email) {
+      if (input.data.email && normalizeEmail(input.data.email) !== normalizeEmail(existing.email)) {
+        const [membership] = await tx.select({ id: branchMemberships.id }).from(branchMemberships).where(eq(branchMemberships.userId, id)).limit(1);
+        if (membership) throw new HTTPException(409, { message: "Branch account email changes require a verified transfer." });
         const collision = await tx.query.users.findFirst({ where: and(ne(users.id, id), sql`lower(trim(${users.email})) = ${input.data.email}`) });
         if (collision) return "duplicate" as const;
       }

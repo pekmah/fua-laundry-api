@@ -5,22 +5,26 @@ import { users } from "@/db/schema/auth";
 import { branchMemberships, branches, organisations } from "@/db/schema/tenancy";
 
 type BranchRole = typeof branchMemberships.$inferSelect.role;
-export type BranchPermission = "services:read" | "services:write" | "orders:read" | "orders:create" | "payments:write" | "orders:status" | "reports:read" | "scheduling:read" | "scheduling:write";
+export type BranchPermission = "services:read" | "services:write" | "orders:read" | "orders:operational" | "orders:create" | "payments:write" | "orders:status" | "reports:read" | "scheduling:read" | "scheduling:write" | "units:read" | "units:write" | "staff:manage";
 export type BranchActor = { id: number; version?: number };
 export type BranchAccess = { actorId: number; tokenVersion: number; branchId: number; organisationId: number; role: BranchRole; permission: BranchPermission };
 
 // These permissions are deliberately conservative while the full staff
 // permission matrix is being designed. A platform admin is not a branch role.
 const rolesForPermission: Record<BranchPermission, BranchRole[]> = {
-  "services:read": ["owner", "manager"],
+  "services:read": ["owner", "manager", "cashier"],
   "services:write": ["owner", "manager"],
-  "orders:read": ["owner", "manager"],
-  "orders:create": ["owner", "manager"],
-  "payments:write": ["owner", "manager"],
+  "orders:read": ["owner", "manager", "cashier"],
+  "orders:operational": ["owner", "manager", "cashier", "processor"],
+  "orders:create": ["owner", "manager", "cashier"],
+  "payments:write": ["owner", "manager", "cashier"],
   "orders:status": ["owner", "manager"],
   "reports:read": ["owner", "manager"],
-  "scheduling:read": ["owner", "manager"],
-  "scheduling:write": ["owner", "manager"],
+  "scheduling:read": ["owner", "manager", "processor"],
+  "scheduling:write": ["owner", "manager", "processor"],
+  "units:read": ["owner", "manager", "processor"],
+  "units:write": ["owner", "manager", "processor"],
+  "staff:manage": ["owner"],
 };
 
 export function branchIdFromParam(raw: string | undefined): number {
