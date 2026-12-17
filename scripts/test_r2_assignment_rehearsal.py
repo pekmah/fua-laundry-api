@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import sqlite3
 import shutil
@@ -10,7 +11,11 @@ from pathlib import Path
 from unittest.mock import patch
 import r2_assignment_rehearsal as module
 from disposable_restore_guard import fingerprint, require_unchanged
-from r2_assignment_rehearsal import rehearse_assignment
+from r2_assignment_rehearsal import rehearse_assignment as actual_rehearse
+
+def rehearse_assignment(*args, **kwargs):
+ kwargs.setdefault("actor_label", "fixture reviewer")
+ return actual_rehearse(*args, **kwargs)
 
 ROOT=Path(__file__).resolve().parents[1]
 class CombinedTest(unittest.TestCase):
@@ -40,6 +45,45 @@ class CombinedTest(unittest.TestCase):
  def tearDown(self):self.temp.cleanup()
  def resolve_fixture_unknown(self):
   with closing(sqlite3.connect(self.path)) as db: db.execute("UPDATE messages SET status='accepted' WHERE status='unknown'");db.commit()
+ def test_differential_against_actual_backfill_for_media_free_fixture(self):
+  clone=Path(self.temp.name).resolve()/'media-free.db'; plan=Path(self.temp.name).resolve()/'plan.json'
+  with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(clone)) as target: source.backup(target)
+  with closing(sqlite3.connect(clone)) as db:
+   db.execute('DELETE FROM private_media');db.execute('DELETE FROM images');db.execute("DELETE FROM messages WHERE json_extract(payload,'$.kind')='image'")
+   db.execute("UPDATE messages SET status='accepted' WHERE status='unknown'")
+   db.execute("INSERT INTO orders(id,branch_id,customer_name,customer_phone,total_amount,payment_amount,order_number,tracking_token) VALUES(2,1,'Native','254700000001',0,0,'NATIVE','native')")
+   db.commit()
+  assignments=[{'userId':1,'branchId':1}]; appointments=[{'appointmentId':1,'branchId':1}]
+  clone.chmod(0o600); self.path.chmod(0o600)
+  plan.write_text(json.dumps({'actorLabel':'fixture reviewer','assignments':assignments,'appointments':appointments}))
+  env={**os.environ,'NODE_ENV':'test','DATABASE_URL':clone.as_uri()}
+  source_hash=hashlib.sha256(clone.read_bytes()).hexdigest(); plan_hash=hashlib.sha256(json.dumps({'actorLabel':'fixture reviewer','assignments':assignments,'appointments':appointments},separators=(',',':')).encode()).hexdigest()
+  pins=['--source-sha256='+source_hash,'--plan-sha256='+plan_hash]
+  run=subprocess.run(['bun','run','src/db/tenancy-backfill.ts',str(plan),'--apply',*pins],cwd=ROOT,env=env,capture_output=True,text=True)
+  self.assertEqual(run.returncode,0,run.stderr)
+  mapped=Path(json.loads(run.stdout[run.stdout.index('{'):])['mappedDatabase']).resolve()
+  candidate=None
+  try:
+   base=rehearse_assignment(clone,assignments,lambda k,n:self.data,appointments)
+   candidate=Path(rehearse_assignment(clone,assignments,lambda k,n:self.data,appointments,expected_plan_sha256=base['plan_sha256'],expected_snapshot_sha256=base['snapshot_sha256'],create_candidate=True)['candidate_path']).resolve()
+   with closing(sqlite3.connect(mapped)) as actual, closing(sqlite3.connect(candidate)) as rehearsal:
+    schema="SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"
+    self.assertEqual(actual.execute(schema).fetchall(),rehearsal.execute(schema).fetchall())
+    for (table,) in actual.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):
+     if table in ('tenancy_migration_runs','sqlite_sequence'): continue
+     q='"'+table.replace('"','""')+'"'
+     self.assertEqual(actual.execute('SELECT * FROM '+q+' ORDER BY rowid').fetchall(),rehearsal.execute('SELECT * FROM '+q+' ORDER BY rowid').fetchall(),table)
+    self.assertEqual(actual.execute("SELECT name,seq FROM sqlite_sequence WHERE name<>'tenancy_migration_runs' ORDER BY name").fetchall(),rehearsal.execute("SELECT name,seq FROM sqlite_sequence WHERE name<>'tenancy_migration_runs' ORDER BY name").fetchall())
+    audit='SELECT id,mapping_digest,actor_label,summary FROM tenancy_migration_runs ORDER BY id'
+    self.assertEqual(actual.execute(audit).fetchall(),rehearsal.execute(audit).fetchall())
+    self.assertEqual(actual.execute('SELECT name,seq FROM sqlite_sequence ORDER BY name').fetchall(),rehearsal.execute('SELECT name,seq FROM sqlite_sequence ORDER BY name').fetchall())
+  finally:
+   shutil.rmtree(mapped.parent)
+   if candidate is not None: shutil.rmtree(candidate.parent)
+  env['DATABASE_URL']=self.path.as_uri()
+  pins[0]='--source-sha256='+hashlib.sha256(self.path.read_bytes()).hexdigest()
+  refused=subprocess.run(['bun','run','src/db/tenancy-backfill.ts',str(plan),'--apply',*pins],cwd=ROOT,env=env,capture_output=True,text=True)
+  self.assertNotEqual(refused.returncode,0);self.assertIn('Public historical media',refused.stderr)
  def test_candidate_refuses_unresolved_outcomes(self):
   assignments=[{'userId':1,'branchId':1}]; appointments=[{'appointmentId':1,'branchId':1}]
   before=self.path.read_bytes(); base=rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments)
@@ -49,6 +93,13 @@ class CombinedTest(unittest.TestCase):
  def test_rehearsal_preserves_snapshot_and_restores_in_memory_trigger(self):
   original=self.path.read_bytes();result=rehearse_assignment(self.path,[{'userId':1,'branchId':1}],lambda k,n:self.data,[{'appointmentId':1,'branchId':1}])
   self.assertEqual(result['orders_rehearsed'],1);self.assertTrue(all(v==1 for v in result['resource_counts'].values()));self.assertEqual(result['appointments_rehearsed'],1);self.assertFalse(result['backfill_policy_parity_verified']);self.assertTrue(result['memory_rollback_verified']);self.assertFalse(result['deployment_authorized']);self.assertFalse(result['reader_independently_verified']);self.assertEqual(self.path.read_bytes(),original)
+ def test_actor_is_explicit_and_bound_to_plan(self):
+  assignments=[{'userId':1,'branchId':1}]; appointments=[{'appointmentId':1,'branchId':1}]
+  with self.assertRaisesRegex(ValueError,'actor label'):
+   actual_rehearse(self.path,assignments,lambda k,n:self.data,appointments)
+  base=rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments)
+  with self.assertRaisesRegex(ValueError,'Assignment plan changed'):
+   rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments,actor_label='other reviewer',expected_plan_sha256=base['plan_sha256'])
  def test_rejects_changed_pinned_plan(self):
   before=self.path.read_bytes()
   with self.assertRaisesRegex(ValueError,'Assignment plan changed'):

@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +13,7 @@ import env from '@/env';
 let token: string, other: string;
 beforeAll(async () => {
   execFileSync('node', ['./node_modules/tsx/dist/cli.mjs', 'src/db/migrate.ts'], { env: process.env });
+  chmodSync(join((await fixture).dir, 'test.db'), 0o600);
   await db.$client.execute("INSERT INTO users(id,name,email,password) VALUES (301,'Owner','appt-owner@example.test','unused'),(302,'Other','appt-other@example.test','unused')");
   await db.$client.execute("INSERT INTO orders(id,owner_id,customer_name,customer_phone,total_amount,payment_amount,order_number,tracking_token,status) VALUES (301,301,'Customer','0700000000',100,100,'APPT-1','appt-test-token','created')");
   token = await sign({ id: 301, exp: Math.floor(Date.now()/1000)+3600 }, env.AUTH_SECRET); other = await sign({ id: 302, exp: Math.floor(Date.now()/1000)+3600 }, env.AUTH_SECRET);
@@ -39,7 +41,14 @@ it('refuses tenancy mapping when legacy appointments would be hidden', async () 
   await db.$client.execute("INSERT INTO organisations(id,name,created_at) VALUES (301,'Fixture',1)");
   await db.$client.execute("INSERT INTO branches(id,organisation_id,name,created_at) VALUES (301,301,'Main',1)");
   await db.$client.execute("INSERT INTO branch_memberships(branch_id,user_id,role,created_at) VALUES (301,301,'owner',1)");
-  const mapping = join((await fixture).dir, 'mapping.json');
+  const fixtureDir = (await fixture).dir;
+  const mapping = join(fixtureDir, 'mapping.json');
+  const apply = () => {
+    const data=JSON.parse(readFileSync(mapping,'utf8'));
+    const canonical=JSON.stringify({actorLabel:data.actorLabel.trim(),assignments:[...data.assignments].sort((a,b)=>a.userId-b.userId),appointments:[...(data.appointments ?? [])].sort((a,b)=>a.appointmentId-b.appointmentId)});
+    const source=createHash('sha256').update(readFileSync(join(fixtureDir, 'test.db'))).digest('hex');
+    return spawnSync('node',['./node_modules/tsx/dist/cli.mjs','src/db/tenancy-backfill.ts',mapping,'--apply',`--source-sha256=${source}`,`--plan-sha256=${createHash('sha256').update(canonical).digest('hex')}`],{env:process.env,encoding:'utf8'});
+  };
   writeFileSync(mapping, JSON.stringify({ actorLabel:'Fixture', assignments:[{userId:301,branchId:301}] }));
   const result = spawnSync('node', ['./node_modules/tsx/dist/cli.mjs', 'src/db/tenancy-backfill.ts', mapping], { env:process.env, encoding:'utf8' });
   expect(result.status).not.toBe(0); expect(result.stderr).toContain('Legacy appointments require explicit branch reconciliation');
@@ -47,12 +56,12 @@ it('refuses tenancy mapping when legacy appointments would be hidden', async () 
   await db.$client.execute("INSERT INTO orders(id,owner_id,branch_id,customer_name,customer_phone,total_amount,payment_amount,order_number,tracking_token,status) VALUES (302,NULL,301,'Native','0700000001',100,100,'NATIVE-1','native-token','created')");
   await db.$client.execute("INSERT INTO appointments(id,order_id,owner_id,branch_id,kind,scheduled_at,address,status,created_at) VALUES (2,302,301,301,'pickup',1,'Native address','scheduled',1)");
   writeFileSync(mapping, JSON.stringify({ actorLabel:'Fixture', assignments:[{userId:301,branchId:301}], appointments:[{appointmentId:1,branchId:999}] }));
-  expect(spawnSync('node', ['./node_modules/tsx/dist/cli.mjs', 'src/db/tenancy-backfill.ts', mapping, '--apply'], { env:process.env, encoding:'utf8' }).status).not.toBe(0);
+  expect(apply().status).not.toBe(0);
   writeFileSync(mapping, JSON.stringify({ actorLabel:'Fixture', assignments:[{userId:301,branchId:301}], appointments:[{appointmentId:1,branchId:301}] }));
   await db.$client.execute('UPDATE appointments SET owner_id=302 WHERE id=1');
   expect(spawnSync('node', ['./node_modules/tsx/dist/cli.mjs', 'src/db/tenancy-backfill.ts', mapping], { env:process.env, encoding:'utf8' }).status).not.toBe(0);
   await db.$client.execute('UPDATE appointments SET owner_id=301 WHERE id=1');
-  const applied = spawnSync('node', ['./node_modules/tsx/dist/cli.mjs', 'src/db/tenancy-backfill.ts', mapping, '--apply'], { env:process.env, encoding:'utf8' });
+  const applied = apply();
   expect(applied.status, applied.stderr).toBe(0);
   const output = JSON.parse(applied.stdout.slice(applied.stdout.indexOf('{')));
   const { createClient } = await import('@libsql/client');

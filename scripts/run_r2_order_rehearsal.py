@@ -43,7 +43,7 @@ def run(snapshot,plan_path,env_path,*,candidate=False,expected_snapshot_sha256=N
     if any(not values.get(k) for k in required):raise ValueError('R2 configuration unavailable')
     env={'PATH':os.environ.get('PATH',''),**{k:values[k] for k in required}}
     plan=json.loads(Path(plan_path).read_text())
-    if not isinstance(plan,dict) or not {'assignments'}<=set(plan) or set(plan)-{'assignments','appointments'}:raise ValueError('Invalid plan')
+    if not isinstance(plan,dict) or not {'assignments','actorLabel'}<=set(plan) or set(plan)-{'assignments','appointments','actorLabel'}:raise ValueError('Invalid plan')
     with tempfile.TemporaryDirectory(prefix='laundrio-r2-reader-') as tmp:
         def read_object(key,size):
             # A fresh 0600 output is created by the helper. Provider errors,
@@ -54,9 +54,9 @@ def run(snapshot,plan_path,env_path,*,candidate=False,expected_snapshot_sha256=N
             try:return target.read_bytes()
             finally:target.unlink(missing_ok=True)
         if candidate:
-            result=rehearse_assignment(snapshot,plan['assignments'],read_object,plan.get('appointments'),expected_plan_sha256=expected_plan_sha256,expected_snapshot_sha256=expected_snapshot_sha256,create_candidate=True)
+            result=rehearse_assignment(snapshot,plan['assignments'],read_object,plan.get('appointments'),actor_label=plan['actorLabel'],expected_plan_sha256=expected_plan_sha256,expected_snapshot_sha256=expected_snapshot_sha256,create_candidate=True)
         else:
-            result=rehearse_assignment(snapshot,plan['assignments'],read_object,plan.get('appointments'))
+            result=rehearse_assignment(snapshot,plan['assignments'],read_object,plan.get('appointments'),actor_label=plan['actorLabel'])
         if type(result.get('images_matched_supplied_reader')) is not int or result['images_matched_supplied_reader']<1:
             if result.get('candidate_created'): shutil.rmtree(Path(result['candidate_path']).parent)
             raise ValueError('No R2 images were checked')

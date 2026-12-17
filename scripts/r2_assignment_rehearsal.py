@@ -6,6 +6,7 @@ import sqlite3
 import os
 import tempfile
 import shutil
+import time
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
@@ -14,7 +15,7 @@ from r2_assignment_relationships import check as check_relationships
 from cutover_message_preflight import inspect_messages
 
 
-def rehearse_assignment(snapshot, assignments, read_object, appointments=None, expected_plan_sha256=None, expected_snapshot_sha256=None, create_candidate=False, _test_candidate_hook=None):
+def rehearse_assignment(snapshot, assignments, read_object, appointments=None, expected_plan_sha256=None, expected_snapshot_sha256=None, create_candidate=False, _test_candidate_hook=None, actor_label=None):
     evidence=verify(snapshot,read_object)
     if not isinstance(assignments,list) or not assignments or any(not isinstance(x,dict) or set(x)!={'userId','branchId'} or type(x['userId']) is not int or x['userId']<1 or type(x['branchId']) is not int or x['branchId']<1 for x in assignments) or len({x['userId'] for x in assignments})!=len(assignments):
         raise ValueError('Explicit unique owner assignments required')
@@ -25,7 +26,10 @@ def rehearse_assignment(snapshot, assignments, read_object, appointments=None, e
     plan={x['userId']:x['branchId'] for x in assignments}
     appointments=[] if appointments is None else appointments
     if not isinstance(appointments,list) or any(not isinstance(x,dict) or set(x)!={'appointmentId','branchId'} or type(x['appointmentId']) is not int or x['appointmentId']<1 or type(x['branchId']) is not int or x['branchId']<1 for x in appointments) or len({x['appointmentId'] for x in appointments})!=len(appointments): raise ValueError('Invalid appointment plan')
-    plan_hash=hashlib.sha256(json.dumps({'assignments':sorted(assignments,key=lambda x:x['userId']),'appointments':sorted(appointments,key=lambda x:x['appointmentId'])},sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    if not isinstance(actor_label,str) or not actor_label.strip() or len(actor_label.strip())>120 or not re.fullmatch(r'[ -~]+',actor_label.strip()): raise ValueError('Explicit printable ASCII actor label required')
+    actor_label=actor_label.strip()
+    canonical={'actorLabel':actor_label,'assignments':[{'userId':x['userId'],'branchId':x['branchId']} for x in sorted(assignments,key=lambda x:x['userId'])],'appointments':[{'appointmentId':x['appointmentId'],'branchId':x['branchId']} for x in sorted(appointments,key=lambda x:x['appointmentId'])]}
+    plan_hash=hashlib.sha256(json.dumps(canonical,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
     if expected_plan_sha256 is not None and (not isinstance(expected_plan_sha256,str) or not re.fullmatch(r'[a-f0-9]{64}',expected_plan_sha256) or expected_plan_sha256!=plan_hash): raise ValueError('Assignment plan changed')
     source=sqlite3.connect('file:'+quote(str(path),safe='/')+'?mode=ro&immutable=1',uri=True)
     work=sqlite3.connect(':memory:')
@@ -141,6 +145,21 @@ def rehearse_assignment(snapshot, assignments, read_object, appointments=None, e
                 expected_settings.append(tuple(row))
             if work.execute('SELECT * FROM customer_tracking_settings ORDER BY order_id').fetchall()!=expected_settings: raise ValueError('Tracking quarantine changed unexpectedly')
             expected_tables['messages']=(message_names,[list(r) for r in expected_messages]);expected_tables['customer_tracking_settings']=(settings_names,[list(r) for r in expected_settings])
+            if create_candidate:
+                counts={name:len(rows) for name,rows in prepared.items()}; counts['appointments']=len(before_tables['appointments'][1])
+                n,total,payable=work.execute('SELECT count(*),coalesce(sum(total_amount),0),coalesce(sum(payment_amount),0) FROM orders').fetchone()
+                pn,ptotal=work.execute('SELECT count(*),coalesce(sum(amount),0) FROM payments').fetchone()
+                summary=json.dumps({'counts':counts,'orders':{'n':n,'total':total,'payable':payable},'payments':{'n':pn,'total':ptotal}},separators=(',',':'))
+                audit_names,audit_rows=expected_tables['tenancy_migration_runs']
+                seq_names,seq_rows=expected_tables['sqlite_sequence']
+                prior=next((r[1] for r in seq_rows if r[0]=='tenancy_migration_runs'),0)
+                next_id=max(prior,max((r[0] for r in audit_rows),default=0))+1
+                created=int(time.time())
+                work.execute('INSERT INTO tenancy_migration_runs(mapping_digest,actor_label,summary,created_at) VALUES(?,?,?,?)',(plan_hash,actor_label,summary,created))
+                audit_rows.append([next_id,plan_hash,actor_label,summary,created])
+                existing=next((r for r in seq_rows if r[0]=='tenancy_migration_runs'),None)
+                if existing: existing[1]=next_id
+                else: seq_rows.append(['tenancy_migration_runs',next_id])
             actual_tables=table_state()
             if any(actual_tables[name][1]!=[tuple(row) for row in expected_tables[name][1]] for name in tables):raise ValueError('A resource or historical row changed unexpectedly')
             if work.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Foreign keys failed')

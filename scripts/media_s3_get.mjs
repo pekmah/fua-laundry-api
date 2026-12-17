@@ -3,6 +3,7 @@ import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { Agent } from 'node:https';
 import { open } from 'node:fs/promises';
+import { validPrivateMediaKey } from './media_s3_key.mjs';
 
 try {
   const [key, target, rawSize] = process.argv.slice(2);
@@ -10,7 +11,7 @@ try {
   const { R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY } = process.env;
   if (!/^[a-f0-9]{32}$/.test(R2_ACCOUNT_ID ?? '') || R2_BUCKET !== 'laundrio-private-media' ||
       !/^[a-fA-F0-9]{32}$/.test(R2_ACCESS_KEY_ID ?? '') || !/^[a-fA-F0-9]{64}$/.test(R2_SECRET_ACCESS_KEY ?? '') ||
-      !/^migration-staging\/[a-f0-9]{32}\/[a-f0-9]{64}$/.test(key ?? '') || !Number.isSafeInteger(size) || size < 1 || size > 20 * 1024 * 1024) throw Error();
+      !validPrivateMediaKey(key) || !Number.isSafeInteger(size) || size < 1 || size > 20 * 1024 * 1024) throw Error();
   const client = new S3Client({region:'auto',endpoint:`https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,forcePathStyle:true,followRegionRedirects:false,maxAttempts:1,
     credentials:{accessKeyId:R2_ACCESS_KEY_ID,secretAccessKey:R2_SECRET_ACCESS_KEY},
     requestHandler:new NodeHttpHandler({httpsAgent:new Agent({family:4}),connectionTimeout:10000,requestTimeout:30000,throwOnRequestTimeout:true})});
