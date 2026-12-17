@@ -66,6 +66,7 @@ app.post("/tracked-units/:id/quality", async c => {
       if (!saved) throw new HTTPException(409, { message: "Previous inspection could not be found." });
       return saved;
     }
+    if (c.get('privateMediaPilotAvailable' as never) === true && input.data.photo && input.data.photo.url !== 'private://staged') throw new HTTPException(400, { message: 'Upload the photo again using the current app.' });
     const { kind, note, photo, reworkKind } = input.data;
     if (!["created", "processing", "completed"].includes(found.order.status) || (found.order.status === "completed" && kind !== "pass")) throw new HTTPException(409, { message: "This order cannot be changed at this stage." });
     if (kind !== "condition" && found.unit.state === "registered") throw new HTTPException(409, { message: "Scan the unit at intake before inspection." });
@@ -104,6 +105,7 @@ app.post("/tracked-units/:id/rework/:taskId/complete", async c => {
       if (!saved) throw new HTTPException(409, { message: "Previous completion could not be found." });
       return saved;
     }
+    if (c.get('privateMediaPilotAvailable' as never) === true && input.data.photo && input.data.photo.url !== 'private://staged') throw new HTTPException(400, { message: 'Upload the photo again using the current app.' });
     if (!["created", "processing"].includes(found.order.status)) throw new HTTPException(409, { message: "This order cannot be changed at this stage." });
     if (await unitHasActiveLoad(tx, id.data)) throw new HTTPException(409, { message: "Finish or interrupt the machine load before completing the task." });
     const [task] = await tx.select().from(reworkTasks).where(and(eq(reworkTasks.id, taskId.data), eq(reworkTasks.unitId, id.data), isNull(reworkTasks.completedAt)));

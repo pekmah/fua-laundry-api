@@ -83,6 +83,9 @@ export const create: AppRouteHandler<Create> = async (c) => {
         return existing;
       }
     }
+    // Existing keyed requests must remain recoverable after a cutover, but a
+    // private-media deployment must not create new public photo references.
+    if (pilot && images.some(img => !staged(img))) throw new HTTPException(400, { message: "Upload photos again using the current app before saving this order." });
     const userId = (c.get("user") as unknown as { id: number }).id;
     const categories = await Promise.all(laundryItems.map(item => tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.id, item.laundryCategoryId), eq(laundryCategories.ownerId, userId), isNull(laundryCategories.branchId)) })));
     if (categories.some(category => !category || !category.active)) throw new HTTPException(400, { message: "A selected service is unavailable. Refresh and try again." });
