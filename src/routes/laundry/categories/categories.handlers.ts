@@ -10,6 +10,7 @@ import { laundryCategories } from "@/db/schema/laundry-categories";
 import { adminAudit } from "@/db/schema/auth";
 import { ZOD_ERROR_CODES, ZOD_ERROR_MESSAGES } from "@/lib/constants";
 import { isPricingConflict } from "@/lib/pricing-conflict";
+import { requireCurrentSession } from "@/lib/current-session";
 
 import type { CreateRoute, GetOneRoute, ListRoute, PatchRoute, RemoveRoute } from "./categories.routes";
 
@@ -22,24 +23,13 @@ export const list: AppRouteHandler<ListRoute> = async (c) => {
 export const create: AppRouteHandler<CreateRoute> = async (c) => {
   const category = c.req.valid("json");
   const ownerId = (c.get("user") as unknown as { id: number }).id;
-  //   Check if category exists
-  const existingCategory = await db.query.laundryCategories.findFirst({
-    where(fields) {
-      return and(eq(fields.ownerId, ownerId), isNull(fields.branchId), eq(fields.active, true), sql`lower(trim(${fields.name})) = lower(trim(${category.name}))`);
-    },
-  });
-
-  if (existingCategory) {
-    return c.json(
-      {
-        message: "Category already exists.",
-      },
-      HttpStatusCodes.CONFLICT,
-    );
-  }
-
   try {
   const [inserted] = await db.transaction(async (tx) => {
+    await requireCurrentSession(tx, c);
+    const existingCategory = await tx.query.laundryCategories.findFirst({
+      where: and(eq(laundryCategories.ownerId, ownerId), isNull(laundryCategories.branchId), eq(laundryCategories.active, true), sql`lower(trim(${laundryCategories.name})) = lower(trim(${category.name}))`),
+    });
+    if (existingCategory) throw new HTTPException(409, { message: "Category already exists." });
     const rows = await tx.insert(laundryCategories).values({ ...category, ownerId }).returning();
     const user = c.get("user") as unknown as { id: number } | undefined;
     if (user) await tx.insert(adminAudit).values({ actorId: user.id, action: "service.created", target: `service:${rows[0].id}`, details: JSON.stringify(category) });
@@ -99,6 +89,7 @@ export const patch: AppRouteHandler<PatchRoute> = async (c) => {
 
   try {
   const [category] = await db.transaction(async (tx) => {
+    await requireCurrentSession(tx, c);
     const before = await tx.query.laundryCategories.findFirst({ where: and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId), isNull(laundryCategories.branchId)) });
     if (!before) return [];
     if (updates.name && before.active) {
@@ -131,6 +122,7 @@ export const remove: AppRouteHandler<RemoveRoute> = async (c) => {
   const { id } = c.req.valid("param");
   const ownerId = (c.get("user") as unknown as { id: number }).id;
   const result = await db.transaction(async (tx) => {
+    await requireCurrentSession(tx, c);
     const result = await tx.update(laundryCategories).set({ active: false }).where(and(eq(laundryCategories.id, id), eq(laundryCategories.ownerId, ownerId), isNull(laundryCategories.branchId)));
     const user = c.get("user") as unknown as { id: number } | undefined;
     if (result.rowsAffected && user) await tx.insert(adminAudit).values({ actorId: user.id, action: "service.disabled", target: `service:${id}` });

@@ -10,6 +10,7 @@ import env from "@/env";
 import { idempotency, image, laundryItem, log, message, order, payment } from "@/db/schema/order";
 import { laundryCategories } from "@/db/schema/laundry-categories";
 import { HTTPException } from "hono/http-exception";
+import { requireCurrentSession } from "@/lib/current-session";
 import { createHash } from "node:crypto";
 import { ORDER_STAGES } from "@/lib/stages";
 import { generateOrderId, validatePhoneNumber } from "@/lib/utils";
@@ -74,6 +75,7 @@ export const create: AppRouteHandler<Create> = async (c) => {
   const legacyNotifications = legacyImplicit || customerNotifications === true;
 
   const _order = await db.transaction(async (tx) => {
+    await requireCurrentSession(tx, c);
     if (key) {
       const previous = await tx.query.idempotency.findFirst({ where: eq(idempotency.id, key.id) });
       if (previous) {
@@ -154,6 +156,7 @@ export const makePayment: AppRouteHandler<MakePayment> = async (c) => {
   const key = requestKey(c, `payment:${id}`, data);
 
   const result = await db.transaction(async (tx) => {
+    await requireCurrentSession(tx, c);
     if (key) {
       const previous = await tx.query.idempotency.findFirst({ where: eq(idempotency.id, key.id) });
       if (previous) {
@@ -383,6 +386,7 @@ export const updateStatus: AppRouteHandler<UpdateStatus> = async (c) => {
   const { status } = c.req.valid("json");
 
   const result = await db.transaction(async (tx) => {
+    await requireCurrentSession(tx, c);
     const existing = await tx.query.order.findFirst({ where: and(eq(order.orderNumber, id), eq(order.ownerId, owner(c)), isNull(order.branchId)) });
     if (!existing) return { error: "not_found" as const };
     if (existing.status === status) return { updated: existing };

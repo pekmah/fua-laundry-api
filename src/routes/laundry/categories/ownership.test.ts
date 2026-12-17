@@ -2,6 +2,7 @@ import { execSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { sign } from "hono/jwt";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import app from "@/app";
 import db from "@/db";
 import { users } from "@/db/schema/auth";
@@ -72,5 +73,37 @@ describe("account-specific laundry pricing", () => {
     expect((await (await request("/laundry/categories", alice)).json())[0].unitPrice).toBe(100);
     expect((await (await request("/admin/services?ownerId=2", admin)).json()).find((item: any) => item.id === b.id)).toMatchObject({ ownerId: 2, active: false });
     expect((await request("/admin/services?ownerId=2", alice)).status).toBe(403);
+  });
+
+  it("rejects order and service writes when the session changes after authentication", async () => {
+    const service = await (await request("/laundry/categories", alice, "POST", { name: "Revocation fixture", unit: "piece", unitPrice: 100 })).json();
+    const body = { customerName: "Synthetic", customerPhone: "0700000000", totalAmount: 100, paymentAmount: 100, laundryItems: [{ laundryCategoryId: service.id, quantity: 1 }], images: [], customerNotifications: false };
+    const order = (await (await request("/orders", alice, "POST", body)).json()).data;
+    const { Hono } = await import("hono");
+    const { default: categories } = await import("./categories.index");
+    const { default: orders } = await import("@/routes/laundry/orders/orders.index");
+    const stale = new Hono();
+    stale.use("*", async (c, next) => { c.set("user", { id: 1, version: 0 } as any); await next(); });
+    stale.route("/", categories); stale.route("/", orders);
+    const call = (path: string, method: string, data?: unknown) => stale.request(path, { method, headers: { "Content-Type": "application/json" }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+    const counts = async () => Promise.all(["orders", "laundry_categories", "payments", "messages", "logs", "admin_audit", "idempotency_keys", "customer_tracking_settings", "customer_tracking_updates"].map(async table => (await db.$client.execute(`SELECT count(*) AS n FROM ${table}`)).rows[0].n));
+    const before = await counts();
+    try {
+      for (const mutation of [{ tokenVersion: 1, active: true, mustChangePassword: false }, { tokenVersion: 0, active: false, mustChangePassword: false }, { tokenVersion: 0, active: true, mustChangePassword: true }]) {
+      await db.update(users).set(mutation).where(eq(users.id, 1));
+      expect((await call("/laundry/categories", "POST", { name: "Rejected", unit: "piece", unitPrice: 50 })).status).toBe(401);
+      expect((await call("/laundry/categories", "POST", { name: "Revocation fixture", unit: "piece", unitPrice: 50 })).status).toBe(401);
+      expect((await call(`/laundry/categories/${service.id}`, "PATCH", { unitPrice: 10 })).status).toBe(401);
+      expect((await call(`/laundry/categories/${service.id}`, "DELETE")).status).toBe(401);
+      expect((await call("/orders", "POST", body)).status).toBe(401);
+      expect((await call(`/orders/${order.orderNumber}/payment`, "POST", { amount: 50, paymentMethod: "Cash" })).status).toBe(401);
+      expect((await call(`/orders/${order.orderNumber}/status`, "PUT", { status: "completed" })).status).toBe(401);
+      }
+      expect(await counts()).toEqual(before);
+      expect((await db.$client.execute({ sql: "SELECT active, unit_price FROM laundry_categories WHERE id = ?", args: [service.id] })).rows[0]).toMatchObject({ active: 1, unit_price: 100 });
+      expect((await db.$client.execute({ sql: "SELECT status FROM orders WHERE id = ?", args: [order.id] })).rows[0].status).toBe(order.status);
+    } finally {
+      await db.update(users).set({ tokenVersion: 0, active: true, mustChangePassword: false }).where(eq(users.id, 1));
+    }
   });
 });
