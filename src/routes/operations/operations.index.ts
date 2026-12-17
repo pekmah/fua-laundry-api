@@ -8,7 +8,7 @@ import { abandonedRequestHash, idempotencyKeyPattern, scopedOperationId } from "
 import { branchMemberships, branches, organisations } from "@/db/schema/tenancy";
 
 const app = createRouter();
-const requestSchema = z.discriminatedUnion("kind", [
+export const requestSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("order"), key: z.string().regex(idempotencyKeyPattern) }).strict(),
   z.object({ kind: z.literal("payment"), key: z.string().regex(idempotencyKeyPattern), orderNumber: orderNumberSchema.shape.id }).strict(),
   z.object({ kind: z.literal("organisation"), key: z.string().regex(idempotencyKeyPattern) }).strict(),

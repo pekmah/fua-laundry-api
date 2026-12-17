@@ -25,13 +25,12 @@ import branchInvoices from "./branch-invoices";
 import branchAppointments from "@/routes/appointments/branch-appointments";
 import branchTracking, { scanDTO, trackingOperation } from "./branch-tracking";
 import branchScheduling, { branchSchedulingOperation } from "./branch-scheduling";
-import branchStaff, { staffOperation } from "./branch-staff";
-import branchCustomer, { branchCustomerOperation, queueBranchUpdate } from "./branch-customer";
+import { staffOperation } from "./branch-staff";
+import { branchCustomerOperation, queueBranchUpdate } from "./branch-customer";
 import { unitScans, unitLabelPrintRequests, unitLabels, trackedUnits } from "@/db/schema/tracked-units";
 
-// Intentionally not mounted in app.ts. These operations are a development slice,
-// not permission to switch on shared access while legacy routes and media
-// are still account-scoped or public.
+// Production mounting is default-off and requires separate startup readiness.
+// Staff and invitation routes remain mounted only by their isolated fixture.
 const app = createRouter();
 const pageSize = 50;
 app.use("*", async (c, next) => {
@@ -277,7 +276,7 @@ app.post("/branches/:branchId/orders/:orderId/payments", async c => {
       await tx.update(order).set({ status: "processing" }).where(and(eq(order.id, orderId), eq(order.branchId, access.branchId)));
       const [entry] = await tx.insert(log).values({ orderId, stage: "processing", description: `KES ${input.data.amount} payment recorded and order is processing.` }).returning();
       const [update] = await tx.insert(customerUpdates).values({ orderId, kind: "milestone", sourceLogId: entry.id, actorId: access.actorId }).returning();
-      await queueBranchUpdate(tx, access.branchId, orderId, update.id, 'milestone');
+      if(c.get('branchOrderPilotAvailable')===true) await queueBranchUpdate(tx, access.branchId, orderId, update.id, 'milestone');
     }
     await tx.insert(adminAudit).values({ actorId: access.actorId, action: "branch_payment.create", target: `order:${orderId}`, details: JSON.stringify({ branchId: access.branchId, paymentId: created.id, amount: created.amount }) });
     await tx.insert(idempotency).values({ ...key, resourceId: created.id });
@@ -321,7 +320,7 @@ app.post("/branches/:branchId/orders/:orderId/status", async c => {
     const [updated] = await tx.update(order).set({ status: input.data.status }).where(and(eq(order.id, orderId), eq(order.branchId, access.branchId))).returning({ id: order.id, status: order.status });
     const [entry] = await tx.insert(log).values({ orderId, stage: input.data.status, description: input.data.status === "completed" ? "Order completed and ready for pickup." : "Order collected by customer." }).returning();
     const [update] = await tx.insert(customerUpdates).values({ orderId, kind: "milestone", sourceLogId: entry.id, actorId: access.actorId }).returning();
-    await queueBranchUpdate(tx, access.branchId, orderId, update.id, 'milestone');
+    if(c.get('branchOrderPilotAvailable')===true) await queueBranchUpdate(tx, access.branchId, orderId, update.id, 'milestone');
     await tx.insert(adminAudit).values({ actorId: access.actorId, action: "branch_order.status", target: `order:${orderId}`, details: JSON.stringify({ branchId: access.branchId, status: updated.status }) });
     await tx.insert(idempotency).values({ ...key, resourceId: orderId });
     return updated;
@@ -495,7 +494,5 @@ app.route("/", branchInvoices);
 app.route("/", branchAppointments);
 app.route("/", branchTracking);
 app.route("/", branchScheduling);
-app.route("/", branchStaff);
-app.route("/", branchCustomer);
 app.route("/", branchCustomerRecords);
 export default app;

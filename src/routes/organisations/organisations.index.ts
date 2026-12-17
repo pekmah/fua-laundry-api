@@ -14,6 +14,7 @@ declare module "hono" {
     // Set only by the explicitly isolated local fixture server, never from a
     // request header or the ordinary application entrypoint.
     branchOrderPilotAvailable: boolean | undefined;
+    branchCoreAvailable: boolean | undefined;
   }
 }
 
@@ -39,7 +40,10 @@ app.get("/organisations", async c => {
     .where(and(eq(branchMemberships.userId, actor(c)), eq(branchMemberships.active, true), eq(branches.active, true), eq(organisations.active, true)))
     .orderBy(organisations.id, branches.id);
   });
-  return c.json({ businesses: result, branchScopedOperationsAvailable: false, branchOrderPilotAvailable: c.get("branchOrderPilotAvailable") === true });
+  const fixture=c.get("branchOrderPilotAvailable")===true;
+  const core=fixture||c.get("branchCoreAvailable")===true;
+  return c.json({ businesses: result, branchScopedOperationsAvailable: false, branchOrderPilotAvailable: fixture,
+    branchCapabilities: {core,customerTracking:fixture,media:fixture,staff:fixture} });
 });
 
 app.post("/organisations", async c => {

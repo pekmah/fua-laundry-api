@@ -17,6 +17,8 @@ import organisations from "@/routes/organisations/organisations.index";
 import env from "@/env";
 import { createR2UploadStore } from "@/routes/private-media/r2-store";
 import { mountPrivateMedia } from "@/routes/private-media/private-runtime";
+import branchOperations from "@/routes/branch-operations/branch-operations.index";
+import { legacyWriteGate } from "@/routes/branch-operations/legacy-write-gate";
 
 import { authMiddleware } from "./middlewares/auth";
 import { rateLimiter } from "hono-rate-limiter";
@@ -69,9 +71,18 @@ publicRoutes.forEach((route) => {
   app.route("/public", route);
 });
 
+if (env.BRANCH_OPERATIONS_ENABLED !== "true") {
+  app.use("/branches/*", async (c, next) => {
+    if (c.get("branchOrderPilotAvailable") === true) return next(); // isolated fixture only
+    return c.json({ message: "Not found." }, 404);
+  });
+}
+
 // Register authentication once. Adding it per router caused every protected
 // request to re-verify its token and query the user repeatedly.
 app.use("*", authMiddleware);
+if (env.BRANCH_OPERATIONS_ENABLED === "true") app.use("*", async(c,next)=>{c.set("branchCoreAvailable",true);await next()});
+if (env.BRANCH_OPERATIONS_ENABLED === "true") app.use("*", legacyWriteGate);
 app.use("/account/change-password", changePasswordLimiter);
 if (env.PRIVATE_MEDIA_ENABLED === "true") {
   const store = createR2UploadStore({ accountId: env.R2_ACCOUNT_ID!, bucket: env.R2_BUCKET!, accessKeyId: env.R2_ACCESS_KEY_ID!, secretAccessKey: env.R2_SECRET_ACCESS_KEY! });
@@ -80,6 +91,7 @@ if (env.PRIVATE_MEDIA_ENABLED === "true") {
 protectedRoutes.forEach((route) => {
   app.route("/", route);
 });
+if (env.BRANCH_OPERATIONS_ENABLED === "true") app.route("/", branchOperations);
 
 export type AppType = typeof protectedRoutes[number];
 

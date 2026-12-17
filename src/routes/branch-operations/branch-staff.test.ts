@@ -19,7 +19,7 @@ import { createBranchStaffRouter } from './branch-staff';
 import branchRouter from './branch-operations.index';
 const fixture = await vi.hoisted(async () => { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path'); const { pathToFileURL } = await import('node:url'); const dir=mkdtempSync(join(tmpdir(),'laundrio-staff-test-'));const previous=process.env.DATABASE_URL;const url=pathToFileURL(join(dir,'test.db')).href;process.env.DATABASE_URL=url;return {dir,previous,url}; });
 const mailbox = new Map<string,string>();
-const app=new Hono();app.route('/',createInvitationChallengeRouter({send:async ({to,code})=>{mailbox.set(to,code)}},{allowEmail:email=>email.endsWith('.test')}));app.route('/',registration);app.use('/branches/*',authMiddleware);app.use('/branch-invitations/accept',authMiddleware);app.use('/branch-invitations/resolve',authMiddleware);app.route('/',branchRouter);
+const app=new Hono();app.route('/',createInvitationChallengeRouter({send:async ({to,code})=>{mailbox.set(to,code)}},{allowEmail:email=>email.endsWith('.test')}));app.route('/',registration);app.use('/branches/*',authMiddleware);app.use('/branch-invitations/accept',authMiddleware);app.use('/branch-invitations/resolve',authMiddleware);app.route('/',createBranchStaffRouter());app.route('/',branchRouter);
 let ownerToken:string, staffToken:string, wrongToken:string;
 const token = (id:number,version=0)=>sign({id,version,exp:Math.floor(Date.now()/1000)+3600},env.AUTH_SECRET);
 const header=(bearer:string,key?:string)=>({Authorization:`Bearer ${bearer}`,'Content-Type':'application/json',...(key?{'Idempotency-Key':key}:{})});

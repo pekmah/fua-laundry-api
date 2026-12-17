@@ -21,6 +21,7 @@ const EnvSchema = z.object({
   FUA_PANEL_RATE_LIMIT_SECRET: z.string().min(32).optional(),
   DATABASE_AUTH_TOKEN: z.string().optional(),
   CUTOVER_MAINTENANCE_MODE: z.enum(["true", "false"]).default("false"),
+  BRANCH_OPERATIONS_ENABLED: z.enum(["true", "false"]).default("false"),
   SHUTDOWN_DRAIN_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(25000),
   PRIVATE_MEDIA_ENABLED: z.enum(["true", "false"]).default("false"),
   PRIVATE_IMAGE_DELIVERY_ENABLED: z.enum(["true", "false"]).default("false"),
