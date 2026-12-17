@@ -4,6 +4,7 @@ The supplied object reader is a test double; successful results do not verify R2
 Both database inputs must be standalone copies, never a live database.
 """
 import hashlib
+import re
 import sqlite3
 import uuid
 from contextlib import closing
@@ -25,6 +26,38 @@ def rows(db, table, cols=None):
 def rehearsal(original_copy, upgraded_copy, manifest, fake_store):
     """Return counts only; fake_store(key, max_bytes) supplies synthetic object bytes."""
     return _map_and_reverse(original_copy, upgraded_copy, manifest, fake_store)
+
+
+def verify_with_fake_readers(original_copy, upgraded_copy, manifest, fake_store, fake_public_probe):
+    """Exercise object and public-copy checks with test doubles only.
+
+    This invokes the existing snapshot, ownership, byte and rollback checks.
+    Probe results are synthetic assertions, not proof of provider deletion or
+    permission to alter the backfill gate. This function supplies no network
+    or storage writer; its callbacks must be test doubles without side effects.
+    """
+    original_digest = stage.file_digest(Path(original_copy).resolve(strict=True))
+    upgraded_digest = stage.file_digest(Path(upgraded_copy).resolve(strict=True))
+    result = rehearsal(original_copy, upgraded_copy, manifest, fake_store)
+    report = inventory.preview(Path(upgraded_copy).resolve(strict=True), manifest, allow_fresh_copy=True)
+    if report.get('staged_source_sha256') != original_digest:
+        raise ValueError('Rehearsal source changed')
+    entries = report.get('entries')
+    if not isinstance(entries, list) or not entries:
+        raise ValueError('No historical media evidence to verify')
+    references = set()
+    for entry in entries:
+        ref = entry.get('reference_sha256')
+        if not isinstance(ref, str) or not re.fullmatch(r'[a-f0-9]{64}', ref) or ref in references:
+            raise ValueError('Invalid or duplicate reference')
+        references.add(ref)
+        # Only a fingerprint reaches the probe; do not return URLs, object keys
+        # or probe responses to the caller. Any uncertainty blocks rehearsal.
+        if fake_public_probe(ref) != 'verified_absent':
+            raise ValueError('Public copy present or status unknown')
+    if stage.file_digest(Path(original_copy).resolve(strict=True)) != original_digest or stage.file_digest(Path(upgraded_copy).resolve(strict=True)) != upgraded_digest:
+        raise ValueError('Rehearsal snapshot changed')
+    return {**result, 'original_sha256':original_digest, 'upgraded_sha256':upgraded_digest, 'synthetic_public_checks':len(references), 'public_retirement_verified':False, 'cutover_authorized':False}
 
 
 def _map_and_reverse(original_copy, upgraded_copy, manifest, read_bytes, capture=None):

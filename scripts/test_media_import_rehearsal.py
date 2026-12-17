@@ -38,6 +38,16 @@ class ImportTest(unittest.TestCase):
  def test_duplicate_parent_refused(self):
   self.report['entries'][0]['rows'].append({'table':'images','id':2,'scope':{'state':'assigned','order_id':1,'owner_id':1,'branch_id':None}})
   with self.assertRaises(ValueError):self.run_rehearsal()
+ def test_public_copy_rehearsal_fails_closed(self):
+  def verify(probe, data=None):return m.verify_with_fake_readers(self.orig,self.new,'unused',lambda key,n:self.data if data is None else data,probe)
+  result=verify(lambda ref:'verified_absent')
+  self.assertEqual(result['synthetic_public_checks'],1);self.assertFalse(result['public_retirement_verified']);self.assertFalse(result['cutover_authorized']);self.assertFalse(result['r2_rechecked'])
+  for state in ('unknown','present',None,True):
+   with self.assertRaises(ValueError):verify(lambda ref:state)
+  for body in (b'',self.data+b'x',b'x'*len(self.data)):
+   with self.assertRaises(ValueError):verify(lambda ref:'verified_absent',body)
+  self.report['entries']=[]
+  with self.assertRaises(ValueError):verify(lambda ref:'verified_absent')
 if __name__=='__main__':unittest.main()
 
 class RealBaselineTest(unittest.TestCase):
