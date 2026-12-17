@@ -4,6 +4,7 @@ import { message } from "@/db/schema/order";
 import env from "@/env";
 import { messagePermitted } from "@/lib/message-preferences";
 import { cutoverMaintenanceEnabled } from "@/lib/cutover-maintenance";
+import { processDrain } from "@/lib/process-drain";
 
 export type NotificationPayload = { kind: "text"; text: string } | { kind: "image"; url: string; caption: string };
 
@@ -12,6 +13,12 @@ export type NotificationPayload = { kind: "text"; text: string } | { kind: "imag
  * retried automatically because they may already have reached WhatsApp. */
 export async function dispatchPendingMessage() {
   if (cutoverMaintenanceEnabled) return false;
+  const leave=processDrain.enter();
+  if(!leave)return false;
+  try{return await dispatchPendingMessageInner()}finally{leave()}
+}
+
+async function dispatchPendingMessageInner() {
   if (!env.OPENWA_BASE_URL || !env.OPENWA_SESSION_ID || !env.OPENWA_API_KEY) return false;
   const privateEnabled = env.PRIVATE_IMAGE_DELIVERY_ENABLED === "true" && env.PRIVATE_MEDIA_ENABLED === "true";
   const candidate = await db.query.message.findFirst({ where: privateEnabled ? eq(message.status, "pending") : and(eq(message.status, "pending"), ne(message.templateName, "private_image")), orderBy: (fields, { asc }) => asc(fields.id) });
@@ -65,12 +72,16 @@ export async function dispatchPendingMessage() {
   return true;
 }
 
-export function startNotificationWorker() {
-  if (cutoverMaintenanceEnabled || !env.OPENWA_BASE_URL) return;
+export function startNotificationWorker(dispatch=dispatchPendingMessage) {
+  if (cutoverMaintenanceEnabled || !env.OPENWA_BASE_URL) return () => {};
+  let stopped=false;
+  let timer:ReturnType<typeof setTimeout>|undefined;
   const tick = async () => {
-    try { await dispatchPendingMessage(); }
+    if(stopped)return;
+    try { await dispatch(); }
     catch (error) { console.error("OpenWA outbox processing failed"); }
-    setTimeout(tick, 5000);
+    if(!stopped)timer=setTimeout(tick, 5000);
   };
   void tick();
+  return ()=>{stopped=true;if(timer)clearTimeout(timer)};
 }

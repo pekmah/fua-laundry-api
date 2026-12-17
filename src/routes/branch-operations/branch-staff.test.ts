@@ -14,7 +14,8 @@ import { branchInvitations, branchMemberships, branches, invitationCodeIssuances
 import env from '@/env';
 import { authMiddleware } from '@/middlewares/auth';
 import { createInvitationChallengeRouter } from './branch-invitation-challenge';
-import registration from './branch-invitation-registration';
+import registration, { createInvitationRegistrationRouter } from './branch-invitation-registration';
+import { createBranchStaffRouter } from './branch-staff';
 import branchRouter from './branch-operations.index';
 const fixture = await vi.hoisted(async () => { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path'); const { pathToFileURL } = await import('node:url'); const dir=mkdtempSync(join(tmpdir(),'laundrio-staff-test-'));const previous=process.env.DATABASE_URL;const url=pathToFileURL(join(dir,'test.db')).href;process.env.DATABASE_URL=url;return {dir,previous,url}; });
 const mailbox = new Map<string,string>();
@@ -77,4 +78,23 @@ it('blocks revoked, expired and issuer-disabled invites, keeps secret unrecovera
  expect((await app.request('/branch-invitations/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:inv.token,email:'revoked@example.test',name:'Test',password:'long-password-123',code})})).status).toBe(404);
  const expired=await invite('expired@example.test');await db.update(branchInvitations).set({expiresAt:new Date(Date.now()-60000)}).where(eq(branchInvitations.id,expired.invitationId));await issue(expired.token,'expired@example.test');expect(mailbox.has('expired@example.test')).toBe(false);
  const disabled=await invite('disabled@example.test');await db.update(users).set({active:false}).where(eq(users.id,1));await issue(disabled.token,'disabled@example.test');expect(mailbox.has('disabled@example.test')).toBe(false);
+});
+
+it('supports injected real-address policy with synthetic mailbox and token verification', async () => {
+ await db.update(users).set({active:true}).where(eq(users.id,1));
+ const local = new Hono(); const delivered = new Map<string,string>();
+ const policy = (email: string) => email.endsWith('@example.com');
+ local.route('/', createInvitationChallengeRouter({send: async ({to,code}) => { delivered.set(to,code); }}, {allowEmail:policy, rateKey: () => 'trusted-synthetic-client'}));
+ local.route('/', createInvitationRegistrationRouter({allowEmail:policy, rateKey: () => 'trusted-synthetic-client'}));
+ local.use('/branches/*', authMiddleware); local.route('/', createBranchStaffRouter(policy));
+ const send = (path:string, body:unknown, auth = false) => local.request(path,{method:'POST',headers:{'Content-Type':'application/json',...(auth ? header(ownerToken,'real-address-fixture-key-123') : {})},body:JSON.stringify(body)});
+ const r = await send('/branches/1/staff/operations',{action:'invite',email:'person@example.com',role:'processor'},true); expect(r.status).toBe(200);
+ const {token: secret} = (await r.json()).result;
+ expect((await send('/branch-invitations/request-code',{token:secret,email:'person@example.com'})).status).toBe(202);
+ for(let i=0; i<50 && !delivered.has('person@example.com'); i++) await new Promise(resolve=>setTimeout(resolve,10));
+ const code=delivered.get('person@example.com'); expect(code).toMatch(/^[0-9A-F]{12}$/);
+ const body={token:secret,code,email:'person@example.com',name:'Fixture',password:'fixture-password-123'};
+ expect((await send('/branch-invitations/register',{...body,token:'invalid'})).status).toBe(422);
+ expect((await send('/branch-invitations/register',body)).status).toBe(201);
+ expect((await send('/branch-invitations/register',body)).status).toBe(404);
 });

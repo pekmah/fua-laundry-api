@@ -16,6 +16,7 @@ import { MAX_WHATSAPP_IMAGE_BYTES } from '@/routes/private-media/delivery-limits
 import type { PrivateObjectStore } from '@/routes/private-media/private-media';
 import type { ImageSender } from '@/routes/private-media/private-image-delivery';
 import { cutoverMaintenanceEnabled } from '@/lib/cutover-maintenance';
+import { processDrain } from '@/lib/process-drain';
 
 const app=createRouter();
 app.post('/branches/:branchId/orders/:orderId/image-messages',async c=>{
@@ -40,6 +41,10 @@ export default app;
 // Isolated pilot only: accepted means provider acceptance, never delivery.
 export async function dispatchBranchImage(id:number,store:PrivateObjectStore,send:ImageSender){
  if(cutoverMaintenanceEnabled)return 'not_sent' as const;
+ const leave=processDrain.enter();if(!leave)return 'not_sent' as const;
+ try{return await dispatchBranchImageInner(id,store,send)}finally{leave()}
+}
+async function dispatchBranchImageInner(id:number,store:PrivateObjectStore,send:ImageSender){
  const lookup=async(tx:any,status:'pending'|'sending')=>{const [row]=await tx.select({notice:branchImageOutbox,media:privateMedia,settings:branchCustomerSettings,phone:order.customerPhone}).from(branchImageOutbox).innerJoin(order,and(eq(order.id,branchImageOutbox.orderId),eq(order.branchId,branchImageOutbox.branchId))).innerJoin(branches,eq(branches.id,order.branchId)).innerJoin(organisations,eq(organisations.id,branches.organisationId)).innerJoin(branchCustomerSettings,and(eq(branchCustomerSettings.orderId,order.id),eq(branchCustomerSettings.branchId,branches.id))).innerJoin(image,eq(image.orderId,order.id)).innerJoin(privateMedia,and(eq(privateMedia.imageId,image.id),eq(privateMedia.id,branchImageOutbox.mediaId))).where(and(eq(branchImageOutbox.id,id),eq(branchImageOutbox.status,status),eq(branches.active,true),eq(organisations.active,true))).limit(1);if(!row)return null;let liveAccess;try{liveAccess=await resolveBranchAccess({id:row.notice.actorId,version:row.notice.actorVersion},row.notice.branchId,'customer:manage')}catch{return null;}const [live]=await tx.select({id:order.id}).from(order).where(and(eq(order.id,row.notice.orderId),eq(order.branchId,row.notice.branchId),branchAccessStillAllowed(liveAccess))).limit(1);if(!live)return null;const phone=validatePhoneNumber(row.phone);return phone.status==='ok'&&phone.phone===row.phone&&row.notice.recipient===row.phone&&row.settings.notificationsEnabled&&!!row.settings.consentAt&&row.settings.consentRecipient===row.phone?row:null;};
  const claim=await db.transaction(async tx=>{const row=await lookup(tx,'pending');if(!row){await tx.update(branchImageOutbox).set({status:'canceled'}).where(and(eq(branchImageOutbox.id,id),eq(branchImageOutbox.status,'pending')));return null;}const [saved]=await tx.update(branchImageOutbox).set({status:'sending',claimedAt:new Date()}).where(and(eq(branchImageOutbox.id,id),eq(branchImageOutbox.status,'pending'))).returning();return saved?row:null;});if(!claim)return 'not_sent' as const;
  try{const m=claim.media;if(m.sizeBytes>MAX_WHATSAPP_IMAGE_BYTES||!['image/jpeg','image/png','image/gif','image/webp'].includes(m.contentType))throw Error('invalid image');const bytes=await store.get(m.objectKey,m.sizeBytes);if(!bytes||bytes.byteLength!==m.sizeBytes||createHash('sha256').update(bytes).digest('hex')!==m.sha256)throw Error('image unavailable');const latest=await db.transaction(tx=>lookup(tx,'sending'));if(!latest||latest.media.objectKey!==m.objectKey||latest.media.sha256!==m.sha256||latest.media.sizeBytes!==m.sizeBytes||latest.media.contentType!==m.contentType||latest.notice.recipient!==claim.notice.recipient||latest.notice.caption!==claim.notice.caption){await db.update(branchImageOutbox).set({status:'canceled'}).where(and(eq(branchImageOutbox.id,id),eq(branchImageOutbox.status,'sending')));return 'not_sent' as const;}
@@ -50,8 +55,11 @@ export async function dispatchBranchImage(id:number,store:PrivateObjectStore,sen
 // Unknown provider outcomes must not be replayed after worker interruption.
 export async function quarantineStaleBranchImages(now=new Date()) {
  if(cutoverMaintenanceEnabled)return;
+ const leave=processDrain.enter();if(!leave)return;
+ try{
  const {lt,or,isNull}=await import('drizzle-orm');
  await db.update(branchImageOutbox).set({status:'unknown'}).where(and(eq(branchImageOutbox.status,'sending'),or(isNull(branchImageOutbox.claimedAt),lt(branchImageOutbox.claimedAt,new Date(+now-5*60000)))));
+ }finally{leave()}
 }
 
 // Explicit pilot runner: no background timer is installed and no production
@@ -59,6 +67,10 @@ export async function quarantineStaleBranchImages(now=new Date()) {
 // supply the existing OpenWA image adapter or a synthetic sender.
 export async function runBranchImageBatch(store:PrivateObjectStore,send:ImageSender,limit=10){
  if(cutoverMaintenanceEnabled)return [];
+ const leave=processDrain.enter();if(!leave)return [];
+ try{return await runBranchImageBatchInner(store,send,limit)}finally{leave()}
+}
+async function runBranchImageBatchInner(store:PrivateObjectStore,send:ImageSender,limit:number){
  if(!Number.isSafeInteger(limit)||limit<1||limit>10)throw new Error('Invalid branch image batch size.');
  await quarantineStaleBranchImages();
  const {asc}=await import('drizzle-orm');

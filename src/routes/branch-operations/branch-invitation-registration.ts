@@ -14,14 +14,13 @@ import { normalizeEmail, isEmailConflict } from '@/lib/email-identity';
 import { activeInviteIssuer } from './invite-issuer';
 import { challengeMatches, codeSchema, recordCodeFailure } from './branch-invitation-challenge';
 
-const app = new Hono();
-const globalLimit = rateLimiter({ windowMs: 15 * 60 * 1000, limit: 30, keyGenerator: () => 'isolated-fixture', standardHeaders: 'draft-7' });
+
 const accountLimit = rateLimiter({ windowMs: 15 * 60 * 1000, limit: 8, keyGenerator: async c => {
   const body = await c.req.json().catch(() => null) as { email?: unknown } | null;
   const email = typeof body?.email === 'string' ? normalizeEmail(body.email).slice(0, 254) : 'invalid';
   return createHash('sha256').update(email).digest('hex');
 }, standardHeaders: 'draft-7' });
-const schema = z.object({ token: z.string().regex(/^LINV-[A-Za-z0-9_-]{43}$/), code: codeSchema, email: z.string().trim().email().max(254).transform(normalizeEmail).refine(v => v.endsWith('.test')), name: z.string().trim().min(1).max(120), password: z.string().min(12).refine(v => Buffer.byteLength(v, 'utf8') <= 72) }).strict();
+const schemaFor = (allowEmail: (email: string) => boolean) => z.object({ token: z.string().regex(/^LINV-[A-Za-z0-9_-]{43}$/), code: codeSchema, email: z.string().trim().email().max(254).transform(normalizeEmail).refine(allowEmail), name: z.string().trim().min(1).max(120), password: z.string().min(12).refine(v => Buffer.byteLength(v, 'utf8') <= 72) }).strict();
 const tokenDigest = (token: string) => createHash('sha256').update(token).digest('hex');
 async function eligible(tx: any, tokenHash: string, email: string, code: string, now: Date) {
   const [row] = await tx.select({ invite: branchInvitations }).from(branchInvitations).innerJoin(branches, eq(branchInvitations.branchId, branches.id)).innerJoin(organisations, eq(branches.organisationId, organisations.id)).where(and(eq(branchInvitations.tokenHash, tokenHash), eq(branchInvitations.email, email), isNull(branchInvitations.acceptedAt), isNull(branchInvitations.revokedAt), gt(branchInvitations.expiresAt, now), eq(branches.active, true), eq(organisations.active, true)));
@@ -32,6 +31,10 @@ async function eligible(tx: any, tokenHash: string, email: string, code: string,
   if (!challengeMatches(invite, code, null, null, now)) { await recordCodeFailure(tx, invite); return null; }
   return invite;
 }
+export function createInvitationRegistrationRouter(options: { allowEmail: (email: string) => boolean; rateKey: (c: any) => string }) {
+const app = new Hono();
+const schema = schemaFor(options.allowEmail);
+const globalLimit = rateLimiter({ windowMs: 15 * 60 * 1000, limit: 30, keyGenerator: c => options.rateKey(c) || 'shared-untrusted-client', standardHeaders: 'draft-7' });
 app.post('/branch-invitations/register', bodyLimit({ maxSize: 4096 }), globalLimit, accountLimit, async c => {
   c.header('Cache-Control', 'no-store');
   const input = schema.safeParse(await c.req.json().catch(() => null));
@@ -59,4 +62,6 @@ app.post('/branch-invitations/register', bodyLimit({ maxSize: 4096 }), globalLim
     throw error;
   }
 });
-export default app;
+return app;
+}
+export default createInvitationRegistrationRouter({ allowEmail: email => email.endsWith('.test'), rateKey: () => 'isolated-fixture' });

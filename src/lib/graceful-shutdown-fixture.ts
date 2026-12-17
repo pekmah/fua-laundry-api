@@ -1,0 +1,13 @@
+import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { createProcessDrain } from './process-drain';
+import { createGracefulShutdown } from './graceful-shutdown';
+const drain=createProcessDrain(),app=new Hono();app.use('*',drain.middleware);
+let releaseStream:()=>void=()=>{},releaseJob:()=>void=()=>{};
+app.get('/startjob',c=>{const leave=drain.enter();if(!leave)return c.text('closed',503);releaseJob=leave;return c.text('started')});
+app.get('/stream',c=>c.body(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('started'));releaseStream=()=>controller.close()}})));
+const server=serve({fetch:app.fetch,hostname:'127.0.0.1',port:0},()=>{const address=server.address();if(address&&typeof address!=='string')console.log(`ready ${address.port}`)});
+let stopped=false;
+const shutdown=createGracefulShutdown({drain,stopWorker:()=>{stopped=true},timeoutMs:Number(process.argv[2]),close:()=>new Promise(resolve=>server.close(error=>resolve(!error)))});
+process.on('SIGUSR1',()=>releaseStream());process.on('SIGUSR2',()=>releaseJob());
+process.on('SIGTERM',()=>void shutdown().then(clean=>process.exit(clean&&stopped?0:1)));

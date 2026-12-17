@@ -10,6 +10,7 @@ import { branchInvitations, branches, invitationCodeIssuances, organisations } f
 import env from '@/env';
 import { normalizeEmail } from '@/lib/email-identity';
 import { configuredMailer } from '@/lib/mailer';
+import { processDrain } from '@/lib/process-drain';
 import { activeInviteIssuer } from './invite-issuer';
 
 export type Invite = typeof branchInvitations.$inferSelect;
@@ -32,8 +33,8 @@ export async function recordCodeFailure(tx: any, invite: Invite) {
 // Unmounted adapter for a future reviewed deployment. No production route
 // imports or calls it, and callers must supply a trusted-edge IP key.
 export function configuredInvitationMailbox(): Mailbox | null {
-  const mailer = configuredMailer(); if (!mailer) return null;
-  return { send: async ({ to, code }) => { try { await mailer.send({ to, subject: 'Laundrio invitation verification', text: `Your verification code is ${code}. It expires in 10 minutes.` }); } finally { mailer.close(); } } };
+  const probe = configuredMailer(); if (!probe) return null; probe.close();
+  return { send: async ({ to, code }) => { const mailer = configuredMailer(); if (!mailer) throw new Error('Email delivery unavailable'); try { await mailer.send({ to, subject: 'Laundrio invitation verification', text: `Your verification code is ${code}. It expires in 10 minutes.` }); } finally { mailer.close(); } } };
 }
 export function createInvitationChallengeRouter(mailbox: Mailbox | null, options: { allowEmail: (email: string) => boolean; rateKey?: (c: any) => string }) {
   const app = new Hono();
@@ -60,9 +61,13 @@ export function createInvitationChallengeRouter(mailbox: Mailbox | null, options
       await tx.insert(invitationCodeIssuances).values({ email, issuedAt: now });
       return { invitationId: invite.id, nonce, email, code };
     });
-    if (issued) void Promise.resolve().then(() => mailbox.send({ to: issued.email, code: issued.code })).catch(async () => {
+    if (issued) {
+      const leave=processDrain.enter();
+      if(!leave){await db.update(branchInvitations).set({ challengeNonce: null, challengeDigest: null, challengeExpiresAt: null }).where(and(eq(branchInvitations.id, issued.invitationId), eq(branchInvitations.challengeNonce, issued.nonce)));return c.json({message:'Service temporarily unavailable.'},503)}
+      void Promise.resolve().then(() => mailbox.send({ to: issued.email, code: issued.code })).catch(async () => {
       await db.update(branchInvitations).set({ challengeNonce: null, challengeDigest: null, challengeExpiresAt: null }).where(and(eq(branchInvitations.id, issued.invitationId), eq(branchInvitations.challengeNonce, issued.nonce)));
-    }).catch(() => { /* Never expose challenge material or an async failure. */ });
+      }).catch(() => { /* Never expose challenge material or an async failure. */ }).finally(leave);
+    }
     return c.json({ message: 'If the invitation is valid, a code will be sent.' }, 202);
   });
   return app;

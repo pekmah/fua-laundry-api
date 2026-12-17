@@ -7,6 +7,7 @@ import db from "@/db";
 import { adminAudit, users } from "@/db/schema/auth";
 import env from "@/env";
 import { createRouter } from "@/lib/create-app";
+import { processDrain } from "@/lib/process-drain";
 import { configuredMailer } from "@/lib/mailer";
 import type { AppBindings } from "@/lib/types";
 
@@ -49,13 +50,15 @@ router.post("/auth/password-reset/request", async c => {
   if (!mailer) return c.json({ message: "Email recovery is temporarily unavailable." }, 503);
   const user = await account(input.data.email);
   if (user) {
+    const leave=processDrain.enter();
+    if(!leave){mailer.close();return c.json({ message: "Email recovery is temporarily unavailable." }, 503)}
     const window = Math.floor(Date.now() / windowMs);
     const expiry = new Date((window + 2) * windowMs).toUTCString();
     // Keep SMTP latency independent of the public response on this long-running API.
-    void mailer.send({ to: input.data.email, subject: "Fua password reset code",
-      text: `Your Fua password reset code is ${codeFor(user, window)}. It expires at ${expiry}. If you did not request this, you can ignore this email.` })
+    void Promise.resolve().then(()=>mailer.send({ to: input.data.email, subject: "Fua password reset code",
+      text: `Your Fua password reset code is ${codeFor(user, window)}. It expires at ${expiry}. If you did not request this, you can ignore this email.` }))
       .catch(() => console.error("Fua password reset email delivery failed"))
-      .finally(() => mailer.close());
+      .finally(() => {mailer.close();leave()});
   } else {
     mailer.close();
   }

@@ -10,6 +10,7 @@ import { validatePhoneNumber } from '@/lib/utils';
 import { branchForecastFingerprint } from './branch-forecast';
 import { snapshot } from '@/routes/scheduling/scheduling.index';
 import { cutoverMaintenanceEnabled } from '@/lib/cutover-maintenance';
+import { processDrain } from '@/lib/process-drain';
 
 export type BranchSender = { send:(message:{id:number;recipient:string;text:string})=>Promise<'accepted'|'failed'|'unknown'> };
 export async function markStaleBranchNotifications(tx:any,branchId:number,orderId:number,now=new Date()) {
@@ -25,6 +26,10 @@ export function createBranchOpenWASender(config:{baseURL:string;sessionId:string
 // visibility. Opt-out cannot recall an already claimed provider request.
 export async function dispatchBranchNotification(id:number,sender:BranchSender) {
  if(cutoverMaintenanceEnabled)return {state:'not_sent' as const};
+ const leave=processDrain.enter();if(!leave)return {state:'not_sent' as const};
+ try{return await dispatchBranchNotificationInner(id,sender)}finally{leave()}
+}
+async function dispatchBranchNotificationInner(id:number,sender:BranchSender) {
  const claimed=await db.transaction(async tx=>{
   const [row]=await tx.select({notice:branchCustomerNotifications,settings:branchCustomerSettings,phone:order.customerPhone,orderNumber:order.orderNumber,orderStatus:order.status,kind:customerUpdates.kind,estimateAt:customerUpdates.estimateAt,stage:log.stage}).from(branchCustomerNotifications).innerJoin(branchCustomerSettings,and(eq(branchCustomerSettings.orderId,branchCustomerNotifications.orderId),eq(branchCustomerSettings.branchId,branchCustomerNotifications.branchId))).innerJoin(order,and(eq(order.id,branchCustomerNotifications.orderId),eq(order.branchId,branchCustomerNotifications.branchId))).innerJoin(branches,eq(branches.id,order.branchId)).innerJoin(organisations,eq(organisations.id,branches.organisationId)).innerJoin(customerUpdates,and(eq(customerUpdates.id,branchCustomerNotifications.updateId),eq(customerUpdates.orderId,order.id))).leftJoin(log,and(eq(customerUpdates.sourceLogId,log.id),eq(log.orderId,order.id))).where(and(eq(branchCustomerNotifications.id,id),eq(branchCustomerNotifications.status,'pending'),eq(branches.active,true),eq(organisations.active,true)));
   if(!row){await tx.update(branchCustomerNotifications).set({status:'canceled'}).where(and(eq(branchCustomerNotifications.id,id),eq(branchCustomerNotifications.status,'pending')));return null;}

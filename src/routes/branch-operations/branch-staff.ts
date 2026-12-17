@@ -18,16 +18,17 @@ import { normalizeEmail } from '@/lib/email-identity';
 import { activeInviteIssuer } from './invite-issuer';
 import { abandonedRequestHash, idempotencyKeyPattern, scopedOperationId } from '@/lib/idempotency';
 
-const app = createRouter();
 const id = z.number().int().positive().safe();
 const role = z.enum(['manager', 'cashier', 'processor']);
-const email = z.string().trim().email().max(254).transform(normalizeEmail).refine(v => v.endsWith('.test'));
-const actions = z.discriminatedUnion('action', [
+const actionsFor = (allowEmail: (email: string) => boolean) => {
+const email = z.string().trim().email().max(254).transform(normalizeEmail).refine(allowEmail);
+return z.discriminatedUnion('action', [
   z.object({ action: z.literal('invite'), email, role }).strict(),
   z.object({ action: z.literal('revoke_invitation'), invitationId: id }).strict(),
   z.object({ action: z.literal('change_role'), membershipId: id, role }).strict(),
   z.object({ action: z.literal('revoke_member'), membershipId: id }).strict(),
 ]);
+};
 const secret = z.string().regex(/^LINV-[A-Za-z0-9_-]{43}$/);
 const acceptInput = z.object({ token: secret, code: codeSchema, newPassword: z.string().min(12).refine(v => Buffer.byteLength(v, 'utf8') <= 72) }).strict();
 const resolveInput = z.object({ key: z.string().regex(idempotencyKeyPattern) }).strict();
@@ -46,6 +47,9 @@ async function liveUser(tx: any, who: BranchActor) {
   if (!found) throw new HTTPException(401, { message: 'Session expired.' });
   return found as { id: number; email: string; password: string };
 }
+export function createBranchStaffRouter(allowEmail: (email: string) => boolean = email => email.endsWith('.test')) {
+const app = createRouter();
+const actions = actionsFor(allowEmail);
 app.get('/branches/:branchId/staff', async c => {
   const a = await owner(c), raw = await db.$client.transaction('read');
   try {
@@ -171,4 +175,6 @@ app.post('/branch-invitations/resolve', async c => {
   });
   return c.json(result);
 });
-export default app;
+return app;
+}
+export default createBranchStaffRouter();

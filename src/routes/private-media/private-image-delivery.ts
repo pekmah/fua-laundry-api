@@ -7,6 +7,7 @@ import { messagePermitted } from '@/lib/message-preferences';
 import type { PrivateObjectStore } from './private-media';
 import { MAX_WHATSAPP_IMAGE_BYTES } from './delivery-limits';
 import { cutoverMaintenanceEnabled } from '@/lib/cutover-maintenance';
+import { processDrain } from '@/lib/process-drain';
 
 // Deliberately unmounted. OpenWA receives bytes directly; the existing
 // provider stores media bytes in message metadata. Accepted/unknown messages
@@ -14,6 +15,10 @@ import { cutoverMaintenanceEnabled } from '@/lib/cutover-maintenance';
 export type ImageSender = (payload:{chatId:string;base64:string;mimetype:string;caption:string}, key:string)=>Promise<'failed'|'unknown'|{status:'accepted';messageId:string}>;
 export async function dispatchPrivateImage(id:number,store:PrivateObjectStore,send:ImageSender) {
  if(cutoverMaintenanceEnabled)return 'not_sent' as const;
+ const leave=processDrain.enter();if(!leave)return 'not_sent' as const;
+ try{return await dispatchPrivateImageInner(id,store,send)}finally{leave()}
+}
+async function dispatchPrivateImageInner(id:number,store:PrivateObjectStore,send:ImageSender) {
  const claim=await db.transaction(async tx=>{
   const [m]=await tx.select().from(message).where(and(eq(message.id,id),eq(message.status,'pending')));
   if(!m)return null;
