@@ -7,9 +7,10 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
 from r2_assignment_evidence import verify
+from r2_assignment_relationships import check as check_relationships
 
 
-def rehearse_assignment(snapshot, assignments, read_object):
+def rehearse_assignment(snapshot, assignments, read_object, appointments=None):
     evidence=verify(snapshot,read_object)
     if not isinstance(assignments,list) or not assignments or any(not isinstance(x,dict) or set(x)!={'userId','branchId'} or type(x['userId']) is not int or x['userId']<1 or type(x['branchId']) is not int or x['branchId']<1 for x in assignments) or len({x['userId'] for x in assignments})!=len(assignments):
         raise ValueError('Explicit unique owner assignments required')
@@ -17,6 +18,8 @@ def rehearse_assignment(snapshot, assignments, read_object):
     before=hashlib.sha256(path.read_bytes()).hexdigest()
     if before!=evidence['snapshot_sha256']: raise ValueError('Snapshot changed')
     plan={x['userId']:x['branchId'] for x in assignments}
+    appointments=[] if appointments is None else appointments
+    if not isinstance(appointments,list) or any(not isinstance(x,dict) or set(x)!={'appointmentId','branchId'} or type(x['appointmentId']) is not int or x['appointmentId']<1 or type(x['branchId']) is not int or x['branchId']<1 for x in appointments) or len({x['appointmentId'] for x in appointments})!=len(appointments): raise ValueError('Invalid appointment plan')
     source=sqlite3.connect('file:'+quote(str(path),safe='/')+'?mode=ro&immutable=1',uri=True)
     work=sqlite3.connect(':memory:')
     try:
@@ -34,6 +37,57 @@ def rehearse_assignment(snapshot, assignments, read_object):
             triggers[name]=actual
         for owner,branch in plan.items():
             if not work.execute("SELECT 1 FROM branch_memberships m JOIN branches b ON b.id=m.branch_id JOIN organisations o ON o.id=b.organisation_id JOIN users u ON u.id=m.user_id WHERE m.user_id=? AND m.branch_id=? AND m.active=1 AND m.role='owner' AND b.active=1 AND o.active=1 AND u.active=1",(owner,branch)).fetchone(): raise ValueError('Owner membership unavailable')
+        resources={'orders':('id','owner_id'),'laundry_categories':('id','owner_id'),'payment_modes':('id','user_id'),'payment_mode_setup':('user_id','user_id'),'machines':('id','owner_id'),'machine_loads':('id','owner_id'),'schedule_forecasts':('id','owner_id')}
+        tables=[r[0] for r in work.execute("SELECT name FROM sqlite_master WHERE type='table' AND (name NOT LIKE 'sqlite_%' OR name='sqlite_sequence') ORDER BY name")]
+        def table_state():
+            result={}
+            for name in tables:
+                quoted='"'+name.replace('"','""')+'"'
+                names=[r[1] for r in work.execute('PRAGMA table_info('+quoted+')')]
+                rows=work.execute('SELECT * FROM '+quoted+' ORDER BY rowid').fetchall()
+                result[name]=(names,rows)
+            return result
+        before_tables=table_state();expected_tables={name:(names,[list(r) for r in rows]) for name,(names,rows) in before_tables.items()}
+        prepared={}
+        for table,(key,owner_column) in resources.items():
+            names,rows=before_tables[table];prepared[table]=[]
+            for row in rows:
+                data=dict(zip(names,row));branch=data['branch_id'] if data['branch_id'] is not None else plan.get(data[owner_column])
+                if type(branch) is not int or branch<1:raise ValueError('Resource owner missing from plan')
+                prepared[table].append((data[key],branch))
+            for row in expected_tables[table][1]:
+                d=dict(zip(names,row))
+                if d['branch_id'] is None:row[names.index('branch_id')]=plan.get(d[owner_column])
+        app_plan={x['appointmentId']:x['branchId'] for x in appointments};app_expected={}
+        for aid,owner,branch,order_owner,order_branch in work.execute('SELECT a.id,a.owner_id,a.branch_id,o.owner_id,o.branch_id FROM appointments a LEFT JOIN orders o ON o.id=a.order_id'):
+            if branch is not None:
+                if order_branch!=branch or aid in app_plan:raise ValueError('Assigned appointment mismatch')
+                app_expected[aid]=branch
+            else:
+                desired=app_plan.pop(aid,None);actual=order_branch if order_branch is not None else plan.get(order_owner)
+                if not desired or desired!=actual or order_owner is None or owner!=order_owner:raise ValueError('Appointment mapping invalid')
+                app_expected[aid]=desired
+        if app_plan:raise ValueError('Unknown appointment mapping')
+        names,rows=expected_tables['appointments']
+        for row in rows:
+            if row[names.index('branch_id')] is None:row[names.index('branch_id')]=app_expected[row[names.index('id')]]
+        if work.execute('SELECT 1 FROM tasks LIMIT 1').fetchone() or work.execute("SELECT 1 FROM branch_image_outbox WHERE status IN ('pending','sending') LIMIT 1").fetchone():raise ValueError('Unresolved tasks or image intents')
+        check_relationships(work)
+        seen=set()
+        for owner,branch,name in work.execute('SELECT owner_id,branch_id,lower(trim(name)) FROM laundry_categories WHERE active=1'):
+            effective=branch if branch is not None else plan.get(owner);key=(effective,name)
+            if not effective or key in seen:raise ValueError('Active service collision')
+            seen.add(key)
+        relationship_sql=[
+          'SELECT o.owner_id,o.branch_id,c.owner_id,c.branch_id FROM laundry_items li LEFT JOIN orders o ON o.id=li.order_id LEFT JOIN laundry_categories c ON c.id=li.laundry_category_id',
+          'SELECT l.owner_id,l.branch_id,m.owner_id,m.branch_id FROM machine_loads l LEFT JOIN machines m ON m.id=l.machine_id',
+          'SELECT l.owner_id,l.branch_id,o.owner_id,o.branch_id FROM machine_load_units lu LEFT JOIN machine_loads l ON l.id=lu.load_id LEFT JOIN tracked_units u ON u.id=lu.unit_id LEFT JOIN laundry_items li ON li.id=u.laundry_item_id LEFT JOIN orders o ON o.id=li.order_id',
+          'SELECT sf.owner_id,sf.branch_id,o.owner_id,o.branch_id FROM schedule_forecast_orders f LEFT JOIN schedule_forecasts sf ON sf.id=f.forecast_id LEFT JOIN orders o ON o.id=f.order_id',
+          'SELECT expected.owner_id,expected.branch_id,actual.owner_id,actual.branch_id FROM unit_scans s LEFT JOIN orders expected ON expected.id=s.expected_order_id LEFT JOIN tracked_units u ON u.id=s.scanned_unit_id LEFT JOIN laundry_items li ON li.id=u.laundry_item_id LEFT JOIN orders actual ON actual.id=li.order_id WHERE s.scanned_unit_id IS NOT NULL']
+        for query in relationship_sql:
+            for left_owner,left_branch,right_owner,right_branch in work.execute(query):
+                left=left_branch if left_branch is not None else plan.get(left_owner);right=right_branch if right_branch is not None else plan.get(right_owner)
+                if not left or left!=right:raise ValueError('Resource relationship crosses branches')
         orders=work.execute('SELECT * FROM orders ORDER BY id').fetchall()
         order_names=[x[1] for x in work.execute('PRAGMA table_info(orders)')]
         schema=work.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()
@@ -44,13 +98,19 @@ def rehearse_assignment(snapshot, assignments, read_object):
         before_settings=work.execute('SELECT * FROM customer_tracking_settings ORDER BY order_id').fetchall()
         settings_names=[x[1] for x in work.execute('PRAGMA table_info(customer_tracking_settings)')]
         target_ids={x[0] for x in target}
+        quarantine_ids={oid for oid,_ in prepared['orders']}
         work.execute('SAVEPOINT rehearsal')
         try:
             # Only the in-memory copy is modified; the actual 0024 BEFORE
             # trigger is restored by rollback before this function returns.
             work.execute('DROP TRIGGER orders_assignment_quarantine_before')
-            for oid,branch in target:
-                if work.execute('UPDATE orders SET branch_id=? WHERE id=? AND branch_id IS NULL',(branch,oid)).rowcount!=1: raise ValueError('Assignment changed')
+            for table,(key,_) in resources.items():
+                for resource_id,branch in prepared[table]:
+                    work.execute(f'UPDATE "{table}" SET branch_id=? WHERE "{key}"=? AND branch_id IS NULL',(branch,resource_id))
+            for row in appointments:
+                if work.execute('UPDATE appointments SET branch_id=? WHERE id=? AND branch_id IS NULL',(row['branchId'],row['appointmentId'])).rowcount!=1:raise ValueError('Appointment assignment changed')
+            work.execute("UPDATE messages SET status='canceled' WHERE status='pending' AND order_id IN (SELECT id FROM orders WHERE branch_id IS NOT NULL)")
+            work.execute('UPDATE customer_tracking_settings SET link_active=0,notifications_enabled=0 WHERE order_id IN (SELECT id FROM orders WHERE branch_id IS NOT NULL)')
             expected_orders=[]
             target_branches=dict(target)
             for raw in orders:
@@ -62,22 +122,25 @@ def rehearse_assignment(snapshot, assignments, read_object):
             expected_messages=[]
             for raw in before_messages:
                 row=list(raw); data=dict(zip(message_names,row))
-                if data['order_id'] in target_ids and data['status']=='pending': row[message_names.index('status')]='canceled'
+                if data['order_id'] in quarantine_ids and data['status']=='pending': row[message_names.index('status')]='canceled'
                 expected_messages.append(tuple(row))
             if after_messages!=expected_messages: raise ValueError('Message history changed unexpectedly')
             expected_settings=[]
             for raw in before_settings:
                 row=list(raw);data=dict(zip(settings_names,row))
-                if data['order_id'] in target_ids:
+                if data['order_id'] in quarantine_ids:
                     row[settings_names.index('link_active')]=0;row[settings_names.index('notifications_enabled')]=0
                 expected_settings.append(tuple(row))
             if work.execute('SELECT * FROM customer_tracking_settings ORDER BY order_id').fetchall()!=expected_settings: raise ValueError('Tracking quarantine changed unexpectedly')
+            expected_tables['messages']=(message_names,[list(r) for r in expected_messages]);expected_tables['customer_tracking_settings']=(settings_names,[list(r) for r in expected_settings])
+            actual_tables=table_state()
+            if any(actual_tables[name][1]!=[tuple(row) for row in expected_tables[name][1]] for name in tables):raise ValueError('A resource or historical row changed unexpectedly')
             if work.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Foreign keys failed')
         finally:
             work.execute('ROLLBACK TO rehearsal');work.execute('RELEASE rehearsal')
-        if work.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()!=schema or any(work.execute("SELECT sql FROM sqlite_master WHERE name=?",(name,)).fetchone()!=actual for name,actual in triggers.items()) or work.execute('SELECT * FROM orders ORDER BY id').fetchall()!=orders or work.execute('SELECT * FROM messages ORDER BY id').fetchall()!=before_messages or work.execute('SELECT * FROM customer_tracking_settings ORDER BY order_id').fetchall()!=before_settings:
+        if work.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()!=schema or any(work.execute("SELECT sql FROM sqlite_master WHERE name=?",(name,)).fetchone()!=actual for name,actual in triggers.items()) or table_state()!=before_tables:
             raise ValueError('Rehearsal rollback failed')
         if hashlib.sha256(path.read_bytes()).hexdigest()!=before or any(Path(str(path)+s).exists() for s in ('-wal','-journal')): raise ValueError('Snapshot changed during rehearsal')
-        return {'scope':'orders_only','snapshot_sha256':before,'plan_sha256':hashlib.sha256(json.dumps(sorted(assignments,key=lambda x:x['userId']),sort_keys=True,separators=(',',':')).encode()).hexdigest(),'digests_advisory_only':True,'orders_rehearsed':len(target),'images_matched_supplied_reader':evidence['images_matched_supplied_reader'],'reader_independently_verified':False,'memory_rollback_verified':True,'deployment_authorized':False,'candidate_created':False}
+        return {'scope':'partial_seven_resource_mapping','backfill_policy_parity_verified':False,'snapshot_sha256':before,'plan_sha256':hashlib.sha256(json.dumps({'assignments':sorted(assignments,key=lambda x:x['userId']),'appointments':sorted(appointments,key=lambda x:x['appointmentId'])},sort_keys=True,separators=(',',':')).encode()).hexdigest(),'digests_advisory_only':True,'orders_rehearsed':len(target),'resource_counts':{name:len(rows) for name,rows in prepared.items()},'appointments_rehearsed':len(appointments),'images_matched_supplied_reader':evidence['images_matched_supplied_reader'],'reader_independently_verified':False,'memory_rollback_verified':True,'deployment_authorized':False,'candidate_created':False}
     finally:
         source.close();work.close()

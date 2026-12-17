@@ -37,7 +37,7 @@ def run(snapshot,plan_path,env_path):
     if any(not values.get(k) for k in required):raise ValueError('R2 configuration unavailable')
     env={'PATH':os.environ.get('PATH',''),**{k:values[k] for k in required}}
     plan=json.loads(Path(plan_path).read_text())
-    if set(plan)!={'assignments'}:raise ValueError('Invalid plan')
+    if not isinstance(plan,dict) or not {'assignments'}<=set(plan) or set(plan)-{'assignments','appointments'}:raise ValueError('Invalid plan')
     with tempfile.TemporaryDirectory(prefix='laundrio-r2-reader-') as tmp:
         def read_object(key,size):
             # A fresh 0600 output is created by the helper. Provider errors,
@@ -47,7 +47,7 @@ def run(snapshot,plan_path,env_path):
             if result.returncode!=0 or not target.is_file():raise ValueError('Private R2 read unavailable')
             try:return target.read_bytes()
             finally:target.unlink(missing_ok=True)
-        result=rehearse_assignment(snapshot,plan['assignments'],read_object)
+        result=rehearse_assignment(snapshot,plan['assignments'],read_object,plan.get('appointments'))
         if type(result.get('images_matched_supplied_reader')) is not int or result['images_matched_supplied_reader']<1:raise ValueError('No R2 images were checked')
     return {**result,'reader':'r2_get_read_only','real_r2_checked':True,'production_authorized':False,'cloudinary_used':False}
 
