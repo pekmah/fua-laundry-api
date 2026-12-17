@@ -2,16 +2,36 @@
 // the normal server and must never be pointed at an existing database.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, openSync, closeSync, fstatSync, constants, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-if (process.argv[2] !== "--local-fixture") throw new Error("This fixture requires --local-fixture and always creates a fresh temporary database.");
+const r2Mode = process.argv[2] === "--local-r2-fixture";
+if (process.argv[2] !== "--local-fixture" && !r2Mode) throw new Error("This fixture requires --local-fixture and always creates a fresh temporary database.");
 const requestedPort = Number(process.env.BRANCH_QA_PORT ?? "18991");
 if (!Number.isSafeInteger(requestedPort) || requestedPort < 1024 || requestedPort > 65535) throw new Error("Invalid local fixture port.");
 const controlKey = process.env.BRANCH_QA_CONTROL;
 if (controlKey && controlKey.length < 32) throw new Error("Fixture fault control must be at least 32 characters.");
+let r2Config: { accountId:string; bucket:string; accessKeyId:string; secretAccessKey:string } | undefined;
+if (r2Mode) {
+  const path = process.env.LAUNDRIO_QA_R2_ENV_FILE;
+  if (!path || !path.startsWith('/')) throw new Error('A private absolute R2 environment file is required.');
+  const fd=openSync(path,constants.O_RDONLY | constants.O_NOFOLLOW);
+  let contents:string;
+  try {const stat=fstatSync(fd);if(!stat.isFile() || (stat.mode & 0o077)!==0 || stat.uid!==process.getuid?.()) throw Error('A private owned R2 environment file is required.'); contents=readFileSync(fd,'utf8');} finally {closeSync(fd)}
+  const lines = contents.split(/\r?\n/).filter(line => /^R2_(ACCOUNT_ID|BUCKET|ACCESS_KEY_ID|SECRET_ACCESS_KEY)=/.test(line));
+  const values = Object.fromEntries(lines.map(line => { const i=line.indexOf('='); return [line.slice(0,i),line.slice(i+1).replace(/^['"]|['"]$/g,'')]; }));
+  if(lines.length !== 4 || Object.keys(values).length !== 4) throw new Error('Invalid private R2 environment file.');
+  const { R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY } = values;
+  if (!/^[a-f0-9]{32}$/.test(R2_ACCOUNT_ID ?? '') || R2_BUCKET !== 'laundrio-private-media' || !/^[a-fA-F0-9]{32}$/.test(R2_ACCESS_KEY_ID ?? '') || !/^[a-fA-F0-9]{64}$/.test(R2_SECRET_ACCESS_KEY ?? '')) throw new Error('Invalid private R2 environment file.');
+  r2Config={accountId:R2_ACCOUNT_ID,bucket:R2_BUCKET,accessKeyId:R2_ACCESS_KEY_ID,secretAccessKey:R2_SECRET_ACCESS_KEY};
+}
+const savedPath=process.env.PATH;
+for (const key of Object.keys(process.env)) delete process.env[key];
+process.env.PATH=savedPath;
+process.env.PRIVATE_MEDIA_ENABLED = 'false';
+process.env.PRIVATE_IMAGE_DELIVERY_ENABLED = 'false';
 const directory = mkdtempSync(join(tmpdir(), "laundrio-branch-qa-"));
 process.env.NODE_ENV = "test";
 process.env.LOG_LEVEL = "silent";
@@ -20,7 +40,11 @@ process.env.AUTH_SECRET = randomBytes(32).toString("hex");
 for (const key of ["DATABASE_AUTH_TOKEN", "OPENWA_BASE_URL", "OPENWA_SESSION_ID", "OPENWA_API_KEY", "TRACKING_BASE_URL", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "FUA_PANEL_RATE_LIMIT_SECRET"]) delete process.env[key];
 
 try {
-  execFileSync("bun", ["run", "src/db/migrate.ts"], { stdio: "ignore", env: process.env });
+  const sourceRoot=process.cwd();
+  mkdirSync(join(directory,'src','db'),{recursive:true});
+  symlinkSync(join(sourceRoot,'src','db','baseline'),join(directory,'src','db','baseline'),'dir');
+  execFileSync("bun", ["--no-env-file", "run", resolve(sourceRoot,"src/db/migrate.ts")], { stdio: "ignore", env: process.env, cwd:directory });
+  process.chdir(directory);
   const [{ default: db }, { users }, { organisations, branches, branchMemberships }, { laundryCategories }, { order, laundryItem }, { trackedUnits, qualityEvents }, { customerTracking }, { hashSync, genSaltSync }, { Hono }, { serve }, { default: app }, { default: branchOperations }, { default: parsedEnv }, { authMiddleware }, { default: inviteRegistration }, { createInvitationChallengeRouter }, { default: branchPublicTracking }, { dispatchBranchNotification }] = await Promise.all([
     import("@/db"), import("@/db/schema/auth"), import("@/db/schema/tenancy"), import("@/db/schema/laundry-categories"), import("@/db/schema/order"), import("@/db/schema/tracked-units"), import("@/db/schema/customer-tracking"), import("bcrypt-ts"), import("hono"), import("@hono/node-server"), import("@/app"), import("@/routes/branch-operations/branch-operations.index"), import("@/env"), import("@/middlewares/auth"), import("@/routes/branch-operations/branch-invitation-registration"), import("@/routes/branch-operations/branch-invitation-challenge"), import("@/routes/branch-operations/branch-public-tracking"), import("@/routes/branch-operations/branch-notifications"),
   ]);
@@ -34,6 +58,7 @@ try {
     { branchId: 1, name: "Ironing", unit: "piece", unitPrice: 50 },
     { branchId: 2, name: "West wash", unit: "piece", unitPrice: 200 },
     { branchId: 3, name: "Other laundry", unit: "piece", unitPrice: 300 },
+    { ownerId: 1, name: "Legacy wash", unit: "piece", unitPrice: 100 },
   ]);
   // A synthetic packed and inspected order lets the device exercise the
   // status gates without pretending branch scanning is already implemented.
@@ -43,6 +68,8 @@ try {
   await db.insert(qualityEvents).values({ unitId: sampleUnit.id, kind: "pass", recordedBy: 1 });
   await db.insert(customerTracking).values({ orderId: sample.id, linkActive: false, notificationsEnabled: false });
   const fixture = new Hono();
+  let stopping=false;
+  fixture.use("*", async (c,next) => { if(stopping) return c.text("Fixture stopping",503); await next(); });
   const syntheticMailbox = new Map<string, string>();
   fixture.post("/__fixture/mail-code", async c => {
     if (!controlKey || c.req.header("X-Fixture-Control") !== controlKey) return c.text("Not found", 404);
@@ -73,8 +100,10 @@ try {
   const [{createPrivateMediaRouter},{createPrivateUploadRouter}]=await Promise.all([import('@/routes/private-media/private-media'),import('@/routes/private-media/private-upload')]);
   const media=new Map<string,Uint8Array>();
   const store={putNew:async(key:string,data:Uint8Array)=>{if(media.has(key))throw new Error('Already exists');media.set(key,new Uint8Array(data))},get:async(key:string)=>media.get(key)??null,delete:async(key:string)=>{media.delete(key)}};
+  const r2 = r2Config ? (await import('./qa-r2-store')).createQaR2Store(r2Config, join(directory, 'r2-journal.jsonl')) : undefined;
+  const selectedStore = r2?.store ?? store;
   fixture.use('/private-media/*',authMiddleware);
-  fixture.route('/',createPrivateUploadRouter(store));fixture.route('/',createPrivateMediaRouter(store));
+  fixture.route('/',createPrivateUploadRouter(selectedStore));fixture.route('/',createPrivateMediaRouter(selectedStore));
   fixture.use("/branches/*", authMiddleware);
   fixture.use("/branches/*", async (c, next) => {
     await next();
@@ -97,10 +126,12 @@ try {
   fixture.route("/", branchOperations);
   const server = serve({ fetch: fixture.fetch, hostname: "127.0.0.1", port: requestedPort });
   console.log(`Isolated branch fixture listening on 127.0.0.1:${requestedPort}`);
-  const cleanup = () => server.close(() => { db.$client.close(); rmSync(directory, { recursive: true, force: true }); process.exit(0); });
+  if (r2) console.log(`QA journal directory: ${directory}`);
+  const cleanup = () => { if(stopping)return; stopping=true; server.close(async () => { db.$client.close(); const clean = r2 ? await r2.cleanup().catch(() => false) : true; if(clean) rmSync(directory, { recursive: true, force: true }); else console.log(`Unconfirmed QA evidence retained: ${directory}`); process.exit(clean ? 0 : 1); }); };
   process.once("SIGINT", cleanup);
   process.once("SIGTERM", cleanup);
 } catch (error) {
-  rmSync(directory, { recursive: true, force: true });
+  if (!r2Mode) rmSync(directory, { recursive: true, force: true });
+  else console.error(`QA evidence retained: ${directory}`);
   throw error;
 }
