@@ -124,6 +124,7 @@ try {
   fixture.use("/branch-invitations/accept", authMiddleware);
   fixture.use("/branch-invitations/resolve", authMiddleware);
   fixture.route("/", app);
+  fixture.route("/", (await import('@/routes/branch-operations/branch-order-media')).default);
   fixture.route("/", branchOperations);
   const server = serve({ fetch: fixture.fetch, hostname: "127.0.0.1", port: requestedPort });
   installQaShutdown({

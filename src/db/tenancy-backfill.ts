@@ -13,8 +13,10 @@ import env from "@/env";
 const configSchema = z.object({
   actorLabel: z.string().trim().min(1).max(120),
   assignments: z.array(z.object({ userId: z.number().int().positive().safe(), branchId: z.number().int().positive().safe() }).strict()).min(1),
+  appointments: z.array(z.object({ appointmentId: z.number().int().positive().safe(), branchId: z.number().int().positive().safe() }).strict()).default([]),
 }).strict().superRefine((config, ctx) => {
   if (new Set(config.assignments.map(a => a.userId)).size !== config.assignments.length) ctx.addIssue({ code: "custom", message: "Each user must appear once." });
+  if (new Set(config.appointments.map(a => a.appointmentId)).size !== config.appointments.length) ctx.addIssue({ code: "custom", message: "Each appointment must appear once." });
 });
 
 const args = process.argv.slice(2);
@@ -31,7 +33,7 @@ if (!info.isFile() || info.nlink !== 1) throw new Error("The disposable database
 const tempRelative = relative(tempRoot, dbPath);
 if (!tempRelative || tempRelative === ".." || tempRelative.startsWith(`../`) || isAbsolute(tempRelative)) throw new Error("The disposable database must be inside the system temporary directory.");
 const input = configSchema.parse(JSON.parse(await readFile(filename, "utf8")));
-const canonical = JSON.stringify({ actorLabel: input.actorLabel, assignments: [...input.assignments].sort((a, b) => a.userId - b.userId) });
+const canonical = JSON.stringify({ actorLabel: input.actorLabel, assignments: [...input.assignments].sort((a, b) => a.userId - b.userId), appointments: [...input.appointments].sort((a,b) => a.appointmentId-b.appointmentId) });
 const mappingDigest = createHash("sha256").update(canonical).digest("hex");
 const mapping = new Map(input.assignments.map(row => [row.userId, row.branchId]));
 let targetPath = dbPath;
@@ -89,8 +91,24 @@ try {
     }
     prepared.set(table.name, rows);
   }
-  const appointmentRows = await tx.execute("SELECT a.id FROM appointments a JOIN orders o ON o.id=a.order_id WHERE o.branch_id IS NULL LIMIT 1");
-  if (appointmentRows.rows.length) errors.push("Legacy appointments require explicit branch reconciliation before mapping orders.");
+  const appointmentRows = await tx.execute("SELECT a.id, a.owner_id, a.branch_id, o.owner_id AS order_owner, o.branch_id AS order_branch FROM appointments a LEFT JOIN orders o ON o.id=a.order_id");
+  const appointmentMappings = new Map(input.appointments.map(a => [a.appointmentId,a.branchId]));
+  const expectedAppointments = new Map<number, number>();
+  counts.appointments = appointmentRows.rows.length;
+  for (const row of appointmentRows.rows) {
+    const id = Number(row.id), owner = Number(row.owner_id), target = appointmentMappings.get(id);
+    if (row.branch_id !== null) {
+      const existing = Number(row.branch_id);
+      if (row.order_branch === null || Number(row.order_branch) !== existing || target !== undefined) errors.push(`Appointment ${id} has an inconsistent existing branch or unexpected mapping.`);
+      expectedAppointments.set(id, existing);
+      continue;
+    }
+    const orderBranch = row.order_branch === null ? mapping.get(Number(row.order_owner)) : Number(row.order_branch);
+    if (!target || target !== orderBranch || row.order_owner === null || owner !== Number(row.order_owner)) errors.push(`Legacy appointments require explicit branch reconciliation (record ${id}).`);
+    if (target) expectedAppointments.set(id, target);
+    appointmentMappings.delete(id);
+  }
+  if (appointmentMappings.size) errors.push("Appointment mapping contains unknown records.");
   const [legacyTasks] = (await tx.execute("SELECT count(*) AS n FROM tasks")).rows;
   if (Number(legacyTasks.n) > 0) errors.push("The legacy tasks table has records with no owner; map them explicitly before migration.");
   const categories = await tx.execute("SELECT id, owner_id, branch_id, lower(trim(name)) AS normalized_name, active FROM laundry_categories");
@@ -150,10 +168,10 @@ try {
   // Digests are not exported: they can include sensitive, low-entropy fields.
   const integrity = async (expectedQuarantine: boolean) => {
     const digests: Record<string, string> = {};
-    for (const table of ["orders", "laundry_items", "payments", "tracked_units", "unit_labels", "customer_tracking_settings", "customer_tracking_updates", "messages"]) {
+    for (const table of ["orders", "appointments", "laundry_items", "payments", "tracked_units", "unit_labels", "customer_tracking_settings", "customer_tracking_updates", "messages"]) {
       const rows = (await tx!.execute(`SELECT * FROM ${table} ORDER BY ${table === "customer_tracking_settings" ? "order_id" : "id"}`)).rows.map(raw => {
         const row = { ...raw } as Record<string, unknown>;
-        if (table === "orders") delete row.branch_id;
+        if (table === "orders" || table === "appointments") delete row.branch_id;
         if (expectedQuarantine && table === "messages" && row.status === "pending") row.status = "canceled";
         if (expectedQuarantine && table === "customer_tracking_settings") { row.link_active = 0; row.notifications_enabled = 0; }
         return row;
@@ -172,6 +190,9 @@ try {
     for (const table of tables) for (const row of prepared.get(table.name)!) {
       await tx.execute({ sql: `UPDATE ${table.name} SET branch_id=? WHERE ${table.key}=? AND branch_id IS NULL`, args: [row.branch, row.key] });
     }
+    for (const row of input.appointments) await tx.execute({ sql: "UPDATE appointments SET branch_id=? WHERE id=? AND branch_id IS NULL", args: [row.branchId,row.appointmentId] });
+    const appointmentReadback = await tx.execute("SELECT id,branch_id FROM appointments");
+    if (appointmentReadback.rows.length !== expectedAppointments.size || appointmentReadback.rows.some(row => expectedAppointments.get(Number(row.id)) !== Number(row.branch_id))) throw new Error("Appointment assignment readback failed; transaction rolled back.");
     // Legacy bearer links and queued notifications are never carried into a
     // branch. Unknown outcomes remain unknown and are never retried here.
     await tx.execute("UPDATE messages SET status='canceled' WHERE status='pending' AND order_id IN (SELECT id FROM orders WHERE branch_id IS NOT NULL)");

@@ -7,6 +7,7 @@ import app from "@/app";
 import db from "@/db";
 import { adminAudit, users } from "@/db/schema/auth";
 import { customerTracking } from "@/db/schema/customer-tracking";
+import { branchCustomers, branchCustomerOrders } from "@/db/schema/branch-customer-records";
 import { laundryCategories } from "@/db/schema/laundry-categories";
 import { laundryItem, message, order, payment } from "@/db/schema/order";
 import { branchMemberships, branches, organisations } from "@/db/schema/tenancy";
@@ -75,6 +76,7 @@ afterAll(() => {
   if (fixture.previousUrl === undefined) delete process.env.DATABASE_URL;
   else process.env.DATABASE_URL = fixture.previousUrl;
 });
+
 
 it("issues one immutable invoice and enforces branch access", async () => {
   const path = "/branches/1/orders/1/invoice";
@@ -291,4 +293,27 @@ it("rechecks membership and session state inside the data query", async () => {
   await db.update(organisations).set({ active: false }).where(eq(organisations.id, 1));
   expect(await read()).toEqual([]);
   expect((await get("/branches/1/orders", 2)).status).toBe(404);
+});
+
+it("atomically links selected customers during order creation and recovers retries", async () => {
+  await db.update(organisations).set({active:true}).where(eq(organisations.id,1));
+  await db.update(laundryCategories).set({active:true}).where(eq(laundryCategories.id,1));
+  const [customer] = await db.insert(branchCustomers).values({branchId:1,name:"Selected",phone:"254700000123"}).returning();
+  const [foreign] = await db.insert(branchCustomers).values({branchId:2,name:"Foreign",phone:"254700000124"}).returning();
+  const input = {customerId:customer.id,customerName:customer.name,customerPhone:customer.phone,paymentAmount:100,laundryItems:[{laundryCategoryId:1,quantity:1,expectedUnitPrice:100}]};
+  const key = "atomic-customer-order-key-1";
+  expect((await mutate('/branches/1/orders',4,'POST','cashier-customer-order-1',input)).status).toBe(404);
+  expect((await mutate('/branches/1/orders',1,'POST','foreign-customer-order-1',{...input,customerId:foreign.id})).status).toBe(404);
+  expect((await mutate('/branches/1/orders',1,'POST','stale-customer-order-123',{...input,customerName:'Old'})).status).toBe(409);
+  const created = await mutate('/branches/1/orders',1,'POST',key,input);
+  expect(created.status).toBe(201);
+  const saved = await created.json();
+  expect((await (await mutate('/branches/1/orders',1,'POST',key,input)).json()).id).toBe(saved.id);
+  expect(await (await mutate('/branches/1/operations/resolve',2,'POST','placeholder-recovery-key',{kind:'order',key})).json()).toEqual({state:'not_committed'});
+  expect(await (await mutate('/branches/1/operations/resolve',1,'POST','placeholder-recovery-key',{kind:'order',key})).json()).toMatchObject({state:'committed',orderId:saved.id});
+  expect((await mutate('/branches/1/orders',1,'POST',key,{...input,customerId:foreign.id})).status).toBe(409);
+  expect((await db.select().from(branchCustomerOrders).where(eq(branchCustomerOrders.orderId,saved.id)))).toMatchObject([{customerId:customer.id,branchId:1}]);
+  await db.update(branchMemberships).set({active:false}).where(and(eq(branchMemberships.userId,1),eq(branchMemberships.branchId,1)));
+  expect((await mutate('/branches/1/orders',1,'POST',key,input)).status).toBe(404);
+  await db.update(branchMemberships).set({active:true}).where(and(eq(branchMemberships.userId,1),eq(branchMemberships.branchId,1)));
 });

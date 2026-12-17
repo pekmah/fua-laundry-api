@@ -23,3 +23,12 @@ it('serves only authorized owner; no key or bearer URL exposed',async()=>{user=1
 it('rechecks branch membership after object fetch and validates bytes',async()=>{user=1;mode='bad';expect((await app.request(`/private-media/${branchMediaId}`)).status).toBe(503);mode='revoke';expect((await app.request(`/private-media/${branchMediaId}`)).status).toBe(404)});
 
 it('denies quality photo to cashier and rechecks token revocation during fetch',async()=>{await db.update(branchMemberships).set({active:true}).where(eq(branchMemberships.userId,1));mode='ok';user=2;expect((await app.request(`/private-media/${'e'.repeat(32)}`)).status).toBe(404);user=1;expect((await app.request(`/private-media/${'e'.repeat(32)}`)).status).toBe(200);mode='token';expect((await app.request(`/private-media/${mediaId}`)).status).toBe(404)});
+
+it('denies media from a sibling branch or another business',async()=>{
+ await db.insert(users).values([{id:3,name:'Sibling owner',email:'sibling@example.test',password:'unused'},{id:4,name:'Other owner',email:'other-business@example.test',password:'unused'}]);
+ await db.insert(organisations).values({id:2,name:'Other business'});
+ await db.insert(branches).values([{id:2,organisationId:1,name:'Sibling'},{id:3,organisationId:2,name:'Other'}]);
+ await db.insert(branchMemberships).values([{userId:3,branchId:2,role:'owner'},{userId:4,branchId:3,role:'owner'}]);
+ mode='ok';
+ for(const actor of [3,4]){user=actor;expect((await app.request(`/private-media/${branchMediaId}`)).status).toBe(404);expect((await app.request(`/private-media/${'e'.repeat(32)}`)).status).toBe(404)}
+});

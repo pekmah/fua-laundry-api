@@ -9,6 +9,7 @@ import { z } from "zod";
 import db from "@/db";
 import { adminAudit } from "@/db/schema/auth";
 import { customerTracking, customerUpdates } from "@/db/schema/customer-tracking";
+import { branchCustomers, branchCustomerOrders } from "@/db/schema/branch-customer-records";
 import { laundryCategories } from "@/db/schema/laundry-categories";
 import { idempotency, laundryItem, log, order, payment } from "@/db/schema/order";
 import { branches, organisations } from "@/db/schema/tenancy";
@@ -58,6 +59,7 @@ const serviceInput = z.object({ name: z.string().trim().min(1).max(120), unit: z
 const orderInput = z.object({
   customerName: z.string().trim().min(1).max(200),
   customerPhone: z.string().trim().min(1).max(20),
+  customerId: z.number().int().positive().safe().optional(),
   paymentAmount: z.number().int().nonnegative().safe(),
   laundryItems: z.array(z.object({
     laundryCategoryId: z.number().int().positive().safe(),
@@ -193,6 +195,7 @@ app.post("/branches/:branchId/orders", async c => {
   const access = await accessFor(c, "orders:create");
   const input = orderInput.safeParse(await c.req.json().catch(() => null));
   if (!input.success) throw new HTTPException(422, { message: "Enter valid order details and services." });
+  const customerAccess = input.data.customerId ? await accessFor(c, "customer:manage") : null;
   const phone = validatePhoneNumber(input.data.customerPhone);
   if (phone.status !== "ok") throw new HTTPException(400, { message: "Invalid phone number." });
   const key = c.req.header("Idempotency-Key");
@@ -211,6 +214,11 @@ app.post("/branches/:branchId/orders", async c => {
       if (!found) throw new HTTPException(409, { message: "Previous order could not be found." });
       return found;
     }
+    if (normalized.customerId && customerAccess) {
+      const [customer] = await tx.select().from(branchCustomers).where(and(eq(branchCustomers.id, normalized.customerId), eq(branchCustomers.branchId, access.branchId), eq(branchCustomers.active, true), branchAccessStillAllowed(customerAccess))).limit(1);
+      if (!customer) throw new HTTPException(404, { message: "Customer unavailable." });
+      if (customer.name !== normalized.customerName || customer.phone !== normalized.customerPhone) throw new HTTPException(409, { message: "Customer details changed. Select the customer again." });
+    }
     const services = await Promise.all(normalized.laundryItems.map(async item => {
       const [service] = await tx.select().from(laundryCategories).where(and(eq(laundryCategories.id, item.laundryCategoryId), eq(laundryCategories.branchId, access.branchId), eq(laundryCategories.active, true))).limit(1);
       return service;
@@ -225,6 +233,7 @@ app.post("/branches/:branchId/orders", async c => {
       [created] = await tx.insert(order).values({ ownerId: null, branchId: access.branchId, customerName: normalized.customerName, customerPhone: phone.phone, totalAmount, paymentAmount: normalized.paymentAmount, status: ORDER_STAGES[1], orderNumber: generateOrderId() }).onConflictDoNothing({ target: order.orderNumber }).returning();
     }
     if (!created) throw new HTTPException(503, { message: "Could not allocate an order number. Try again." });
+    if (normalized.customerId) await tx.insert(branchCustomerOrders).values({ orderId: created.id, branchId: access.branchId, customerId: normalized.customerId });
     await tx.insert(laundryItem).values(normalized.laundryItems.map((item, index) => ({ orderId: created!.id, laundryCategoryId: item.laundryCategoryId, quantity: item.quantity, serviceName: services[index]!.name, serviceUnit: services[index]!.unit, unitPrice: services[index]!.unitPrice })));
     const [createdLog] = await tx.insert(log).values({ orderId: created.id, stage: ORDER_STAGES[1], description: "Order created" }).returning();
     // Public tracking and outgoing messages remain off until their branch
