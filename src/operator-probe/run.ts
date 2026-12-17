@@ -17,15 +17,17 @@ export async function runProbe(context:ProbeContext, io:ProbeIO) {
  await io.stage();
  const row=await io.read();
  if(!same(row)||row.state!=='ready')throw Error('stage-unconfirmed');
- await io.journal({event:'stage-confirmed',...row});
- await io.journal({event:'reserve-intent',...row});
+ const recorded={id:row.id,actorId:row.actorId,objectKey:row.objectKey,requestHash:row.requestHash,sha256:row.sha256,sizeBytes:row.sizeBytes,state:row.state};
+ await io.journal({event:'stage-confirmed',...recorded});
+ await io.journal({event:'reserve-intent',...recorded});
  if(!await io.reserve(row))throw Error('reservation-unconfirmed');
- await io.journal({event:'reserved',...row});
- await io.journal({event:'delete-intent',...row});
+ const reserved={...recorded,state:'deleting'};
+ await io.journal({event:'reserved',...reserved});
+ await io.journal({event:'delete-intent',...reserved});
  await io.remove(row);
  if(!await io.absent(row))throw Error('delete-unconfirmed');
- await io.journal({event:'delete-confirmed',...row});
- await io.journal({event:'tombstone-intent',...row});
+ await io.journal({event:'delete-confirmed',...reserved});
+ await io.journal({event:'tombstone-intent',...reserved});
  if(!await io.tombstone(row))throw Error('tombstone-unconfirmed');
  await io.journal({event:'complete',id:row.id});
 }
