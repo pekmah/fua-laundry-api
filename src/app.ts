@@ -10,6 +10,7 @@ import operations from "@/routes/operations/operations.index";
 import paymentModes from "@/routes/payment-modes/payment-modes.index";
 import trackedUnits from "@/routes/tracked-units/tracked-units.index";
 import unitQuality from "@/routes/tracked-units/quality.index";
+import appointments from "@/routes/appointments/appointments.index";
 import scheduling from "@/routes/scheduling/scheduling.index";
 import customerTracking from "@/routes/customer-tracking/customer-tracking.index";
 import organisations from "@/routes/organisations/organisations.index";
@@ -54,6 +55,7 @@ const protectedRoutes = [
   trackedUnits,
   unitQuality,
   scheduling,
+  appointments,
   customerTracking,
   organisations,
 ] as const;

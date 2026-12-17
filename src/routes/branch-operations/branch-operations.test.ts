@@ -76,6 +76,33 @@ afterAll(() => {
   else process.env.DATABASE_URL = fixture.previousUrl;
 });
 
+it("issues one immutable invoice and enforces branch access", async () => {
+  const path = "/branches/1/orders/1/invoice";
+  expect((await mutate(path, 1, "POST", "invoice-create-key-123")).status).toBe(409);
+  await db.insert(laundryItem).values({ orderId: 1, laundryCategoryId: 1, quantity: 2, serviceName: "Original", serviceUnit: "piece", unitPrice: 50 });
+  await db.update(laundryItem).set({ unitPrice: Number.MAX_SAFE_INTEGER }).where(eq(laundryItem.orderId, 1));
+  expect((await mutate(path, 1, "POST", "invoice-overflow-key-123")).status).toBe(409);
+  await db.update(laundryItem).set({ unitPrice: 49 }).where(eq(laundryItem.orderId, 1));
+  expect((await mutate(path, 1, "POST", "invoice-mismatch-key-123")).status).toBe(409);
+  await db.update(laundryItem).set({ unitPrice: 50 }).where(eq(laundryItem.orderId, 1));
+  const first = await mutate(path, 1, "POST", "invoice-create-key-123");
+  expect(first.status).toBe(200);
+  const issued = await first.json();
+  expect(issued.snapshot.lines[0].serviceName).toBe("Original");
+  expect(issued.snapshot.currency).toBe("KES");
+  await db.update(laundryItem).set({ serviceName: "Changed" }).where(eq(laundryItem.orderId, 1));
+  await db.update(organisations).set({ currency: "USD" }).where(eq(organisations.id, 1));
+  const retry = await (await mutate(path, 1, "POST", "invoice-retry-key-123")).json();
+  expect(retry).toEqual(issued);
+  await db.update(organisations).set({ currency: "KES" }).where(eq(organisations.id, 1));
+  expect((await get("/branches/2/orders/1/invoice", 1)).status).toBe(404);
+  await db.update(branchMemberships).set({ active: false }).where(and(eq(branchMemberships.userId, 2), eq(branchMemberships.branchId, 1)));
+  expect((await get(path, 2)).status).toBe(404);
+  expect((await mutate(path, 2, "POST", "invoice-revoked-key-123")).status).toBe(404);
+  await db.update(branchMemberships).set({ active: true }).where(and(eq(branchMemberships.userId, 2), eq(branchMemberships.branchId, 1)));
+  await db.delete(laundryItem).where(eq(laundryItem.orderId, 1));
+});
+
 it("keeps branch reads absent from the application and requires authentication in isolation", async () => {
   expect((await app.request("/branches/1/orders", { headers: { Authorization: `Bearer ${tokens[1]}` } })).status).toBe(404);
   expect((await missingAuth.request("/branches/1/orders")).status).toBe(401);

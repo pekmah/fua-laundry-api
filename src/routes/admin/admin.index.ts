@@ -232,7 +232,11 @@ app.get("/admin/report", async c => {
   const condition = and(isNull(order.branchId), start ? gte(order.createdAt, start) : undefined, end ? lt(order.createdAt, end) : undefined);
   const [totals] = await db.select({ count: sql<number>`count(*)`, orderValue: sql<number>`coalesce(sum(${order.totalAmount}), 0)`, payable: sql<number>`coalesce(sum(${order.paymentAmount}), 0)` }).from(order).where(condition);
   const [paid] = await db.select({ amount: sql<number>`coalesce(sum(${payment.amount}), 0)` }).from(payment).innerJoin(order, eq(payment.orderId, order.id)).where(condition);
-  return c.json({ from: from || null, to: to || null, ...totals, paid: paid.amount, balance: totals.payable - paid.amount });
+  // Cash received is filtered by the payment timestamp, independently of when
+  // its order was created. Keep branch-assigned orders out of this global view.
+  const paymentCondition = and(isNull(order.branchId), start ? gte(payment.createdAt, start) : undefined, end ? lt(payment.createdAt, end) : undefined);
+  const [received] = await db.select({ amount: sql<number>`coalesce(sum(${payment.amount}), 0)` }).from(payment).innerJoin(order, eq(payment.orderId, order.id)).where(paymentCondition);
+  return c.json({ from: from || null, to: to || null, ...totals, paid: paid.amount, balance: totals.payable - paid.amount, receivedInPeriod: received.amount });
 });
 
 app.get("/admin/orders", async c => {

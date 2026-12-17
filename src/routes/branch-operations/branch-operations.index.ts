@@ -1,3 +1,4 @@
+import branchCustomerRecords from "./branch-customer-records";
 import { createHash } from "node:crypto";
 import type { Client } from "@libsql/client";
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
@@ -19,6 +20,8 @@ import { ORDER_STAGES } from "@/lib/stages";
 import { generateOrderId, validatePhoneNumber } from "@/lib/utils";
 import { packingReadiness } from "@/routes/tracked-units/packing-readiness";
 import type { AppBindings } from "@/lib/types";
+import branchInvoices from "./branch-invoices";
+import branchAppointments from "@/routes/appointments/branch-appointments";
 import branchTracking, { scanDTO, trackingOperation } from "./branch-tracking";
 import branchScheduling, { branchSchedulingOperation } from "./branch-scheduling";
 import branchStaff, { staffOperation } from "./branch-staff";
@@ -479,8 +482,11 @@ app.get("/branches/:branchId/orders/:orderId", async c => {
   return c.json(found);
 });
 
+app.route("/", branchInvoices);
+app.route("/", branchAppointments);
 app.route("/", branchTracking);
 app.route("/", branchScheduling);
 app.route("/", branchStaff);
 app.route("/", branchCustomer);
+app.route("/", branchCustomerRecords);
 export default app;

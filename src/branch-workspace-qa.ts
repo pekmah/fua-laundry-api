@@ -44,16 +44,16 @@ try {
   const sourceRoot=process.cwd();
   mkdirSync(join(directory,'src','db'),{recursive:true});
   symlinkSync(join(sourceRoot,'src','db','baseline'),join(directory,'src','db','baseline'),'dir');
-  execFileSync("bun", ["--no-env-file", "run", resolve(sourceRoot,"src/db/migrate.ts")], { stdio: "ignore", env: process.env, cwd:directory });
+  execFileSync(process.execPath, [resolve(sourceRoot,"node_modules/tsx/dist/cli.mjs"), "--tsconfig", resolve(sourceRoot,"tsconfig.json"), resolve(sourceRoot,"src/db/migrate.ts")], { stdio: "inherit", env: process.env, cwd:directory });
   process.chdir(directory);
   const [{ default: db }, { users }, { organisations, branches, branchMemberships }, { laundryCategories }, { order, laundryItem }, { trackedUnits, qualityEvents }, { customerTracking }, { hashSync, genSaltSync }, { Hono }, { serve }, { default: app }, { default: branchOperations }, { default: parsedEnv }, { authMiddleware }, { default: inviteRegistration }, { createInvitationChallengeRouter }, { default: branchPublicTracking }, { dispatchBranchNotification }] = await Promise.all([
     import("@/db"), import("@/db/schema/auth"), import("@/db/schema/tenancy"), import("@/db/schema/laundry-categories"), import("@/db/schema/order"), import("@/db/schema/tracked-units"), import("@/db/schema/customer-tracking"), import("bcrypt-ts"), import("hono"), import("@hono/node-server"), import("@/app"), import("@/routes/branch-operations/branch-operations.index"), import("@/env"), import("@/middlewares/auth"), import("@/routes/branch-operations/branch-invitation-registration"), import("@/routes/branch-operations/branch-invitation-challenge"), import("@/routes/branch-operations/branch-public-tracking"), import("@/routes/branch-operations/branch-notifications"),
   ]);
   if ([parsedEnv.OPENWA_BASE_URL, parsedEnv.OPENWA_SESSION_ID, parsedEnv.OPENWA_API_KEY, parsedEnv.TRACKING_BASE_URL, parsedEnv.SMTP_HOST, parsedEnv.SMTP_PORT, parsedEnv.SMTP_USER, parsedEnv.SMTP_PASSWORD, parsedEnv.SMTP_FROM, parsedEnv.DATABASE_AUTH_TOKEN].some(Boolean)) throw new Error("The local fixture refuses external integrations or database tokens.");
-  await db.insert(users).values([{ id: 1, name: "Demo owner", email: "owner@laundrio.test", password: hashSync("DemoPass123!", genSaltSync(10)) }, { id: 2, name: "Other owner", email: "other@laundrio.test", password: hashSync("DemoPass123!", genSaltSync(10)) }]);
+  await db.insert(users).values([{ id: 1, name: "Demo owner", email: "owner@laundrio.test", password: hashSync("DemoPass123!", genSaltSync(10)) }, { id: 2, name: "Other owner", email: "other@laundrio.test", password: hashSync("DemoPass123!", genSaltSync(10)) }, { id: 3, name: "Demo processor", email: "processor@laundrio.test", password: hashSync("DemoPass123!", genSaltSync(10)) }]);
   await db.insert(organisations).values([{ id: 1, name: "Laundrio Demo" }, { id: 2, name: "Other Laundry" }]);
   await db.insert(branches).values([{ id: 1, organisationId: 1, name: "Central" }, { id: 2, organisationId: 1, name: "West" }, { id: 3, organisationId: 2, name: "Main" }]);
-  await db.insert(branchMemberships).values([{ userId: 1, branchId: 1, role: "owner" }, { userId: 1, branchId: 2, role: "owner" }, { userId: 2, branchId: 3, role: "owner" }]);
+  await db.insert(branchMemberships).values([{ userId: 1, branchId: 1, role: "owner" }, { userId: 1, branchId: 2, role: "owner" }, { userId: 2, branchId: 3, role: "owner" }, { userId: 3, branchId: 1, role: "processor" }]);
   await db.insert(laundryCategories).values([
     { branchId: 1, name: "Wash and fold", unit: "piece", unitPrice: 100 },
     { branchId: 1, name: "Ironing", unit: "piece", unitPrice: 50 },
