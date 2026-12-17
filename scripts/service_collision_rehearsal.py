@@ -6,12 +6,72 @@ baseline. IDs and historical items are retained unchanged.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import sqlite3
+import tempfile
 from urllib.parse import quote
 from service_collision_preview import preview
 
 BASELINE = Path(__file__).resolve().parent.parent / 'src/db/baseline'
+
+def build_candidate(database, plan, expected_source_sha256, expected_plan_sha256, _test_hook=None):
+    """Create a separate private temporary candidate, never change the source.
+
+    The candidate is for combined migration rehearsal only. It does not
+    authorize applying the decisions to another snapshot or production.
+    Caller owns cleanup of the returned directory.
+    """
+    evidence = rehearse(database, plan, expected_source_sha256, expected_plan_sha256)
+    source = Path(database).resolve(strict=True)
+    directory = Path(tempfile.mkdtemp(prefix='laundrio-service-candidate-')).resolve()
+    candidate = directory / 'candidate.db'
+    try:
+        src = sqlite3.connect('file:' + quote(str(source), safe='/') + '?mode=ro', uri=True)
+        dst = sqlite3.connect(candidate)
+        os.chmod(candidate, 0o600)
+        try:
+            if _test_hook is not None: _test_hook(directory)
+            src.backup(dst)
+            dst.execute('PRAGMA foreign_keys=ON')
+            before = dst.execute('SELECT * FROM laundry_items ORDER BY id').fetchall()
+            services = dst.execute('SELECT * FROM laundry_categories ORDER BY id').fetchall()
+            schema = dst.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()
+            tables = [row[0] for row in dst.execute("SELECT name FROM sqlite_master WHERE type='table' AND (name NOT LIKE 'sqlite_%' OR name='sqlite_sequence') AND name != 'laundry_categories'")]
+            def table_digest(table):
+                safe = '"' + table.replace('"','""') + '"'
+                rows = sorted(repr(row) for row in dst.execute('SELECT * FROM ' + safe))
+                return hashlib.sha256('\n'.join(rows).encode()).hexdigest()
+            other_tables = {table: table_digest(table) for table in tables}
+            columns = [col[1] for col in dst.execute('PRAGMA table_info(laundry_categories)')]
+            active_col, id_col = columns.index('active'), columns.index('id')
+            duplicates = {i for group in plan['collisions'] for i in group['duplicateIds']}
+            with dst:
+                for duplicate in sorted(duplicates):
+                    if dst.execute('UPDATE laundry_categories SET active=0 WHERE id=? AND active=1',(duplicate,)).rowcount != 1:
+                        raise ValueError('Candidate service changed')
+                if dst.execute('SELECT * FROM laundry_items ORDER BY id').fetchall() != before:
+                    raise ValueError('Historical items changed')
+                expected = [tuple(0 if i == active_col and row[id_col] in duplicates else value for i,value in enumerate(row)) for row in services]
+                if dst.execute('SELECT * FROM laundry_categories ORDER BY id').fetchall() != expected:
+                    raise ValueError('Unexpected service change')
+                if any(table_digest(table) != digest for table,digest in other_tables.items()):
+                    raise ValueError('Unexpected changes outside services')
+                if dst.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall() != schema:
+                    raise ValueError('Unexpected schema change')
+                if dst.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Candidate foreign key check failed')
+                if dst.execute('PRAGMA integrity_check').fetchone()[0] != 'ok': raise ValueError('Candidate integrity check failed')
+        finally:
+            dst.close(); src.close()
+        if hashlib.sha256(source.read_bytes()).hexdigest() != expected_source_sha256 or any(Path(str(source)+suffix).exists() for suffix in ('-wal','-journal')):
+            raise ValueError('Source changed while copying')
+        if hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(',',':')).encode()).hexdigest() != expected_plan_sha256:
+            raise ValueError('Plan changed while copying')
+        return {**evidence, 'inMemoryOnly': False, 'candidatePath': str(candidate), 'candidateSha256': hashlib.sha256(candidate.read_bytes()).hexdigest(), 'candidateOnly': True}
+    except BaseException:
+        shutil.rmtree(directory)
+        raise
 
 def rehearse(database, plan, expected_source_sha256, expected_plan_sha256):
     source = Path(database).resolve(strict=True)

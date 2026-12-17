@@ -6,7 +6,8 @@ import tempfile
 import unittest
 import os
 import subprocess
-from service_collision_rehearsal import rehearse, BASELINE
+import shutil
+from service_collision_rehearsal import rehearse, build_candidate, BASELINE
 
 class RehearsalTest(unittest.TestCase):
  def test_real_migrated_schema_preserves_referenced_service(self):
@@ -21,6 +22,21 @@ class RehearsalTest(unittest.TestCase):
    h=hashlib.sha256(dbpath.read_bytes()).hexdigest(); p=hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(',',':')).encode()).hexdigest()
    self.assertTrue(rehearse(dbpath,plan,h,p)['rollbackVerified'])
    with sqlite3.connect(dbpath) as db: self.assertEqual(db.execute('SELECT laundry_category_id FROM laundry_items').fetchone(),(2,))
+   candidate=build_candidate(dbpath,plan,h,p); out=Path(candidate['candidatePath'])
+   try:
+    self.assertEqual(out.stat().st_mode & 0o777,0o600)
+    with sqlite3.connect(out) as db:
+     self.assertEqual(db.execute('SELECT active FROM laundry_categories WHERE id=2').fetchone(),(0,))
+     self.assertEqual(db.execute('SELECT laundry_category_id FROM laundry_items').fetchone(),(2,))
+    with sqlite3.connect(dbpath) as db: self.assertEqual(db.execute('SELECT active FROM laundry_categories WHERE id=2').fetchone(),(1,))
+    self.assertFalse(candidate['migrationAuthorized'])
+   finally: shutil.rmtree(out.parent)
+   created=[]
+   def fail(directory):
+    created.append(directory)
+    raise RuntimeError('synthetic failure')
+   with self.assertRaisesRegex(RuntimeError,'synthetic failure'): build_candidate(dbpath,plan,h,p,_test_hook=fail)
+   self.assertFalse(created[0].exists())
  def test_snapshot_baseline_rollback_and_refusal(self):
   with tempfile.TemporaryDirectory() as temp:
    root=Path(temp).resolve(); dbpath=root/'snapshot.db'
