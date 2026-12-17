@@ -1,0 +1,9 @@
+# Private upload maintenance
+
+This operator tool is manual and is not mounted as an API route or scheduled. It helps recover staging quota occupied by successfully verified uploads that remain unclaimed for more than 24 hours. Run it only against the intended database and bucket using that environment's existing configuration and credentials. Keep database URLs, tokens and bucket credentials out of command history and output.
+
+Run `bun --no-env-file run src/upload-maintenance.ts --preview` from the API directory to see counts by state and up to 100 oldest eligible upload IDs. It does not change data. It excludes records referenced by private media and never displays object keys. A preview is only a snapshot; eligibility is rechecked atomically when retiring an ID.
+
+To retire one reviewed ID, run `bun --no-env-file run src/upload-maintenance.ts --retire <upload-id>`. Private media configuration and a successful startup canary check are required. The command fences the record from new claims, verifies it is old, ready and not referenced, deletes only its private-upload object, and checks the object is absent with a separate HEAD request. `deleted` confirms the operation. `not_eligible` means no delete was attempted. `unconfirmed` means the operation may have reached storage but could not be confirmed: the record remains in `deleting` state. Do not blindly retry or change it; investigate using provider evidence and the database.
+
+Pending uploads are not eligible: their writes may be in flight or have an unknown outcome, and they continue counting against quota. Deleting records also require investigation; neither state is automatically deleted, replayed or transitioned. Referenced objects, the migration-staging prefix, canaries and historical media are never eligible. The command does not schedule any future work or perform bulk deletion.
