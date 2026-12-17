@@ -1,0 +1,9 @@
+# Docker drain inspection
+
+`bun src/operator-cutover/docker-drain-cli.ts <container-id> <image-id> <volume-name> <grace-seconds>` is read-only. It requires full container and image IDs and checks the local Docker socket, all container volume mounts, the expected restart policy, and that the specified grace exceeds the configured API drain timeout. It does not print environment values. It refuses `--execute`; no production stop is implemented in this CLI.
+
+The simulated control in `docker-drain.ts` exercises restart-hold and stop sequencing but is not wired to the real Docker adapter. A caller-supplied image ID and a zero exit status do not prove that an image contains the reviewed drain code or that a provider has finished sending. Before enabling real control, bind an independently reviewed build and runtime artifact to its immutable image ID, test that exact image's shutdown behavior, and review how to fence competing containers and host writers throughout cutover. Also reconcile provider outcomes and verify R2 stability and recovery.
+
+Even a successful inspection is only an observation at that moment: another container or host process can access the volume afterwards. It does not authorize deployment or establish a write fence.
+
+The preview now pins the locally observed candidate image ID and `/app/dist/index.js` SHA-256 in source. It independently reads the running container's artifact and PID 1 command, verifies the reviewed launch configuration and strict environment allowlist, requires a read-only root and only the named `/data` mount, and repeats the container inventory. It rejects alternate launch commands, unexpected mounts or environment, and emulated PID 1 forms. This evidence remains limited to the image and shutdown observations in `exact-image-shutdown-evidence.md`; it does not authenticate the build provenance or establish a distributed drain. The real CLI still refuses execution.

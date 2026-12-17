@@ -1,0 +1,9 @@
+# Exact-image shutdown observation
+
+On 17 December 2026, a local image built by the parent workflow from Git archive commit `b20ebc8` was tagged `laundrio:drain-verification-b20ebc8`. The immutable Docker image ID observed before and after the test was `sha256:2e25613e989c6ee5c6aa544a8bd221109be47bab4cca389e2dccb67ad5132648`. Inside both containers, `/app/dist/index.js` had SHA-256 `bac512f01d014e703ab678a3c1b9fceea788aa849cf2abfe0742aba420eceb0f`. The source-to-image association relies on the build workflow; the image itself has no independent provenance signature.
+
+Run from the API repository with Docker available: `python3 scripts/verify_exact_image_shutdown.py`. The script resolves the tag to an image ID and launches two uniquely named test containers from that exact ID. It uses a read-only root, private temporary storage, `--network none`, a synthetic secret and database path, no persistent mounts, and no R2, OpenWA or SMTP configuration. Each container is removed in a `finally` block. It checks the image ID, built artifact hash and health endpoint before the signal scenarios.
+
+A client inside each container sent an incomplete HTTP POST over a TCP socket. After the client reported sending the partial request, the operator sent SIGTERM using Docker. In both scenarios the container remained running at the immediate observation. When the client completed the request within a four-second drain timeout, `docker wait` reported exit code 0. When the request remained incomplete past a one-second drain timeout, `docker wait` reported exit code 1. The script confirmed the image tag still resolved to the same image ID afterwards.
+
+This proves the observed behavior for a held partial socket, not that request-handler admission was independently observed. It does not test an in-flight WhatsApp send, other processes, external provider queues, production data, or a production cutover. This result is not a release authorization.
