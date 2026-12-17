@@ -86,13 +86,13 @@ try {
     if (typeof body?.id !== 'number' || !Number.isSafeInteger(body.id) || body.id < 1) return c.text("Invalid notification", 400);
     return c.json(await dispatchBranchNotification(body.id, {send:async()=> 'accepted'}));
   });
-  let loseNext: "order" | "service_create" | "payment" | "order_status" | null = null;
+  let loseNext: "order" | "service_create" | "payment" | "order_status" | "image_message" | null = null;
   // Optional, authenticated local fault injection exercises a committed write
   // whose response is lost; this endpoint exists only in the fixture server.
   fixture.post("/__fixture/lose-next", async c => {
     if (!controlKey || c.req.header("X-Fixture-Control") !== controlKey) return c.text("Not found", 404);
     const body = await c.req.json().catch(() => null) as { kind?: unknown } | null;
-    if (body?.kind !== "order" && body?.kind !== "service_create" && body?.kind !== "payment" && body?.kind !== "order_status") return c.text("Invalid fault", 400);
+    if (body?.kind !== "order" && body?.kind !== "service_create" && body?.kind !== "payment" && body?.kind !== "order_status" && body?.kind !== "image_message") return c.text("Invalid fault", 400);
     loseNext = body.kind;
     return c.body(null, 204);
   });
@@ -103,12 +103,14 @@ try {
   const store={putNew:async(key:string,data:Uint8Array)=>{if(media.has(key))throw new Error('Already exists');media.set(key,new Uint8Array(data))},get:async(key:string)=>media.get(key)??null,delete:async(key:string)=>{media.delete(key)}};
   const r2 = r2Config ? (await import('./qa-r2-store')).createQaR2Store(r2Config, join(directory, 'r2-journal.jsonl')) : undefined;
   const selectedStore = r2?.store ?? store;
+  fixture.post('/__fixture/image-worker',async c=>{if(r2Mode||!controlKey||c.req.header('X-Fixture-Control')!==controlKey)return c.text('Not found',404);const body=await c.req.json().catch(()=>null) as {result?:unknown}|null;if(!['accepted','failed','unknown'].includes(String(body?.result)))return c.text('Invalid input',400);const {runBranchImageBatch}=await import('@/routes/branch-operations/branch-image-delivery');return c.json(await runBranchImageBatch(store,async()=>body?.result==='accepted'?{status:'accepted',messageId:'synthetic'}:body?.result==='failed'?'failed':'unknown'));});
+  fixture.post('/__fixture/image-dispatch',async c=>{if(r2Mode||!controlKey||c.req.header('X-Fixture-Control')!==controlKey)return c.text('Not found',404);const body=await c.req.json().catch(()=>null) as {id?:unknown;result?:unknown}|null;if(typeof body?.id!=='number'||!Number.isSafeInteger(body.id)||body.id<1||!['accepted','failed','unknown'].includes(String(body.result)))return c.text('Invalid input',400);const {dispatchBranchImage}=await import('@/routes/branch-operations/branch-image-delivery');return c.json({state:await dispatchBranchImage(body.id,store,async()=>body.result==='accepted'?{status:'accepted',messageId:'synthetic'}:body.result==='failed'?'failed':'unknown')});});
   fixture.use('/private-media/*',authMiddleware);
   fixture.route('/',createPrivateUploadRouter(selectedStore));fixture.route('/',createPrivateMediaRouter(selectedStore));
   fixture.use("/branches/*", authMiddleware);
   fixture.use("/branches/*", async (c, next) => {
     await next();
-    const matches = c.req.method === "POST" && ((loseNext === "order" && /^\/branches\/\d+\/orders$/.test(c.req.path)) || (loseNext === "service_create" && /^\/branches\/\d+\/services$/.test(c.req.path)) || (loseNext === "payment" && /^\/branches\/\d+\/orders\/\d+\/payments$/.test(c.req.path)) || (loseNext === "order_status" && /^\/branches\/\d+\/orders\/\d+\/status$/.test(c.req.path)));
+    const matches = c.req.method === "POST" && ((loseNext === "order" && /^\/branches\/\d+\/orders$/.test(c.req.path)) || (loseNext === "service_create" && /^\/branches\/\d+\/services$/.test(c.req.path)) || (loseNext === "payment" && /^\/branches\/\d+\/orders\/\d+\/payments$/.test(c.req.path)) || (loseNext === "order_status" && /^\/branches\/\d+\/orders\/\d+\/status$/.test(c.req.path)) || (loseNext === "image_message" && /^\/branches\/\d+\/orders\/\d+\/image-messages$/.test(c.req.path)));
     if (matches && (c.res.status === 201 || c.res.status === 200)) { loseNext = null; c.res = c.text("Response interrupted by local fixture", 503); }
   });
   // Fixture-only signup requires a valid invitation; generic development
@@ -125,6 +127,7 @@ try {
   fixture.use("/branch-invitations/resolve", authMiddleware);
   fixture.route("/", app);
   fixture.route("/", (await import('@/routes/branch-operations/branch-order-media')).default);
+  fixture.route("/", (await import('@/routes/branch-operations/branch-image-delivery')).default);
   fixture.route("/", branchOperations);
   const server = serve({ fetch: fixture.fetch, hostname: "127.0.0.1", port: requestedPort });
   installQaShutdown({

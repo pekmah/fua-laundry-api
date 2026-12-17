@@ -54,6 +54,20 @@ it("previews without changes and maps only a new disposable copy with reconcilia
     expect(run().stderr).toContain("Public historical media requires verified private migration");
     await expect(client.execute("UPDATE orders SET branch_id=1 WHERE id=1")).rejects.toThrow();
     await client.execute("DELETE FROM messages WHERE json_extract(payload,'$.kind')='image'");
+    // Outbox records are checked even when the historical-media gate also blocks migration.
+    await client.execute("INSERT INTO images(id,order_id,url,public_id) VALUES (9,2,'private','private-test')");
+    await client.execute("INSERT INTO private_media(id,image_id,object_key,content_type,size_bytes,sha256) VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',9,'migration-staging/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc','image/png',1,'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd')");
+    await client.execute("INSERT INTO branch_image_outbox(id,branch_id,actor_id,actor_version,order_id,media_id,recipient,caption,operation_key,request_hash,status,created_at) VALUES (1,2,1,0,2,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','254700000001','photo','outbox-test','hash','pending',1)");
+    expect(run().stderr).toContain('Branch image intents require reconciliation');
+    await client.execute("UPDATE branch_image_outbox SET status='sending' WHERE id=1");
+    expect(run().stderr).toContain('Branch image intents require reconciliation');
+    await client.execute("UPDATE branch_image_outbox SET status='accepted',recipient='invalid' WHERE id=1");
+    expect(run().stderr).toContain('noncanonical recipient');
+    await client.execute("UPDATE branch_image_outbox SET recipient='254700000001',branch_id=1 WHERE id=1");
+    expect(run().stderr).toContain('branch image intents have inconsistent branch relationships');
+    await client.execute("DELETE FROM branch_image_outbox");
+    await client.execute("DELETE FROM private_media WHERE image_id=9");
+    await client.execute("DELETE FROM images WHERE id=9");
     const preview = run();
     expect(preview.status, preview.stderr).toBe(0);
     expect((await client.execute("SELECT branch_id FROM orders WHERE id=1")).rows[0].branch_id).toBeNull();

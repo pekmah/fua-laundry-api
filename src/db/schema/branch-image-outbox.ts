@@ -1,0 +1,4 @@
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+export const branchImageOutbox = sqliteTable('branch_image_outbox', {
+ id:integer('id').primaryKey({autoIncrement:true}), branchId:integer('branch_id').notNull(), actorId:integer('actor_id').notNull(), actorVersion:integer('actor_version').notNull(), orderId:integer('order_id').notNull(), mediaId:text('media_id').notNull(), recipient:text('recipient').notNull(), caption:text('caption').notNull(), operationKey:text('operation_key').notNull().unique(), requestHash:text('request_hash').notNull(), status:text('status',{enum:['pending','sending','accepted','failed','unknown','canceled']}).notNull().default('pending'), createdAt:integer('created_at',{mode:'timestamp'}).notNull(), claimedAt:integer('claimed_at',{mode:'timestamp'}), whatsappId:text('whatsapp_id')
+});

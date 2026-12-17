@@ -7,6 +7,7 @@ import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 import env from "@/env";
+import { validatePhoneNumber } from "@/lib/utils";
 
 // This tool is for a disposable copy only. It previews by default and refuses
 // remote targets, unknown ownership, or changes to existing assignments.
@@ -56,7 +57,7 @@ try {
   tx = await client.transaction(apply ? "write" : "read");
   const errors: string[] = [];
   const journal = JSON.parse(await readFile("./src/db/baseline/meta/_journal.json", "utf8")) as { entries: { tag: string; when: number }[] };
-  if (!journal.entries.at(-1)?.tag.startsWith("0030_")) throw new Error("The expected tenancy baseline is not the latest migration.");
+  if (!journal.entries.at(-1)?.tag.startsWith("0031_")) throw new Error("The expected tenancy baseline is not the latest migration.");
   const recorded = await tx.execute("SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at");
   if (recorded.rows.length !== journal.entries.length) throw new Error("Database migration history is not the complete expected baseline.");
   for (let i = 0; i < journal.entries.length; i++) {
@@ -156,7 +157,14 @@ try {
   if (Number(media.n)) errors.push(`Public historical media requires verified private migration (${media.n} records).`);
   const sending = (await tx.execute("SELECT count(*) AS n FROM messages WHERE status='sending'")).rows[0];
   if (Number(sending.n)) errors.push(`Legacy notifications are in flight (${sending.n} records); resolve their outcomes before mapping.`);
+  // Branch image intents are never migrated or replayed by this tool. Resolve
+  // pending or in-flight sends before applying a mapping to a disposable copy.
+  const imageIntents = await tx.execute("SELECT id FROM branch_image_outbox WHERE status IN ('pending','sending')");
+  if (imageIntents.rows.length) errors.push(`Branch image intents require reconciliation (${imageIntents.rows.length} records).`);
+  const imageRecipients = await tx.execute("SELECT id,recipient FROM branch_image_outbox");
+  for (const row of imageRecipients.rows) { const value=String(row.recipient); const phone=validatePhoneNumber(value); if (phone.status!=="ok" || phone.phone!==value) errors.push(`Branch image intent has a noncanonical recipient (record ${row.id}).`); }
   const scopedChecks = [
+    {name: "branch image intents", sql: "SELECT n.id FROM branch_image_outbox n LEFT JOIN orders o ON o.id=n.order_id LEFT JOIN private_media p ON p.id=n.media_id LEFT JOIN images i ON i.id=p.image_id LEFT JOIN branches b ON b.id=n.branch_id LEFT JOIN users u ON u.id=n.actor_id WHERE o.id IS NULL OR o.branch_id IS NULL OR o.branch_id<>n.branch_id OR p.id IS NULL OR i.id IS NULL OR i.order_id<>n.order_id OR b.id IS NULL OR u.id IS NULL"},
     {name: "branch customer settings", sql: "SELECT s.order_id AS id FROM branch_customer_settings s LEFT JOIN orders o ON o.id=s.order_id WHERE o.id IS NULL OR o.branch_id IS NULL OR o.branch_id<>s.branch_id"},
     {name: "branch consent", sql: "SELECT s.id FROM branch_customer_consent_events s LEFT JOIN orders o ON o.id=s.order_id WHERE o.id IS NULL OR o.branch_id IS NULL OR o.branch_id<>s.branch_id"},
     {name: "branch notifications", sql: "SELECT s.id FROM branch_customer_notifications s LEFT JOIN orders o ON o.id=s.order_id LEFT JOIN customer_tracking_updates u ON u.id=s.update_id WHERE o.id IS NULL OR o.branch_id IS NULL OR o.branch_id<>s.branch_id OR u.id IS NULL OR u.order_id<>s.order_id"},
@@ -168,7 +176,7 @@ try {
   // Digests are not exported: they can include sensitive, low-entropy fields.
   const integrity = async (expectedQuarantine: boolean) => {
     const digests: Record<string, string> = {};
-    for (const table of ["orders", "appointments", "laundry_items", "payments", "tracked_units", "unit_labels", "customer_tracking_settings", "customer_tracking_updates", "messages"]) {
+    for (const table of ["orders", "appointments", "branch_image_outbox", "laundry_items", "payments", "tracked_units", "unit_labels", "customer_tracking_settings", "customer_tracking_updates", "messages"]) {
       const rows = (await tx!.execute(`SELECT * FROM ${table} ORDER BY ${table === "customer_tracking_settings" ? "order_id" : "id"}`)).rows.map(raw => {
         const row = { ...raw } as Record<string, unknown>;
         if (table === "orders" || table === "appointments") delete row.branch_id;
