@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 from r2_assignment_evidence import verify
 from r2_assignment_relationships import check as check_relationships
+from cutover_message_preflight import inspect_messages
 
 
 def rehearse_assignment(snapshot, assignments, read_object, appointments=None, expected_plan_sha256=None, expected_snapshot_sha256=None, create_candidate=False, _test_candidate_hook=None):
@@ -144,6 +145,8 @@ def rehearse_assignment(snapshot, assignments, read_object, appointments=None, e
             if any(actual_tables[name][1]!=[tuple(row) for row in expected_tables[name][1]] for name in tables):raise ValueError('A resource or historical row changed unexpectedly')
             if work.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Foreign keys failed')
             if create_candidate:
+                if not inspect_messages(work)['no_unresolved_database_statuses']:
+                    raise ValueError('Candidate has unresolved message statuses')
                 work.execute(triggers['orders_assignment_quarantine_before'][0])
                 if work.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()!=schema: raise ValueError('Candidate schema differs')
                 candidate_bytes=work.serialize()

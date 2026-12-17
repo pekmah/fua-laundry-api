@@ -38,6 +38,14 @@ class CombinedTest(unittest.TestCase):
   db.execute("INSERT INTO messages(id,order_id,recipient,status,template_name,payload) VALUES(1,1,'254700000000','accepted','order_image','{\"kind\":\"image\",\"url\":\"historical\"}'),(2,1,'254700000000','unknown','order_created','{\"kind\":\"text\"}'),(3,1,'254700000000','pending','order_created','{\"kind\":\"text\"}')")
   db.commit();db.close()
  def tearDown(self):self.temp.cleanup()
+ def resolve_fixture_unknown(self):
+  with closing(sqlite3.connect(self.path)) as db: db.execute("UPDATE messages SET status='accepted' WHERE status='unknown'");db.commit()
+ def test_candidate_refuses_unresolved_outcomes(self):
+  assignments=[{'userId':1,'branchId':1}]; appointments=[{'appointmentId':1,'branchId':1}]
+  before=self.path.read_bytes(); base=rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments)
+  with self.assertRaisesRegex(ValueError,'unresolved message statuses'):
+   rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments,expected_plan_sha256=base['plan_sha256'],expected_snapshot_sha256=base['snapshot_sha256'],create_candidate=True)
+  self.assertEqual(self.path.read_bytes(),before)
  def test_rehearsal_preserves_snapshot_and_restores_in_memory_trigger(self):
   original=self.path.read_bytes();result=rehearse_assignment(self.path,[{'userId':1,'branchId':1}],lambda k,n:self.data,[{'appointmentId':1,'branchId':1}])
   self.assertEqual(result['orders_rehearsed'],1);self.assertTrue(all(v==1 for v in result['resource_counts'].values()));self.assertEqual(result['appointments_rehearsed'],1);self.assertFalse(result['backfill_policy_parity_verified']);self.assertTrue(result['memory_rollback_verified']);self.assertFalse(result['deployment_authorized']);self.assertFalse(result['reader_independently_verified']);self.assertEqual(self.path.read_bytes(),original)
@@ -47,6 +55,7 @@ class CombinedTest(unittest.TestCase):
    rehearse_assignment(self.path,[{'userId':1,'branchId':1}],lambda k,n:self.data,[{'appointmentId':1,'branchId':1}],expected_plan_sha256='0'*64)
   self.assertEqual(self.path.read_bytes(),before)
  def test_disposable_candidate_requires_pins_and_retains_guard(self):
+  self.resolve_fixture_unknown()
   assignments=[{'userId':1,'branchId':1}]; appointments=[{'appointmentId':1,'branchId':1}]
   base=rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments)
   with self.assertRaisesRegex(ValueError,'Pinned snapshot'):
@@ -61,6 +70,7 @@ class CombinedTest(unittest.TestCase):
   finally:
    candidate.unlink();candidate.parent.rmdir()
  def test_candidate_corruption_refuses_and_cleans(self):
+  self.resolve_fixture_unknown()
   assignments=[{'userId':1,'branchId':1}]; appointments=[{'appointmentId':1,'branchId':1}]
   base=rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments); made=[]
   def corrupt(path):
@@ -69,6 +79,7 @@ class CombinedTest(unittest.TestCase):
    rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments,expected_plan_sha256=base['plan_sha256'],expected_snapshot_sha256=base['snapshot_sha256'],create_candidate=True,_test_candidate_hook=corrupt)
   self.assertTrue(made);self.assertFalse(made[0].parent.exists())
  def test_candidate_rejects_source_change_and_cleans(self):
+  self.resolve_fixture_unknown()
   assignments=[{'userId':1,'branchId':1}]; appointments=[{'appointmentId':1,'branchId':1}]
   base=rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments); made=[]
   def mutate(path):
@@ -77,6 +88,7 @@ class CombinedTest(unittest.TestCase):
    rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments,expected_plan_sha256=base['plan_sha256'],expected_snapshot_sha256=base['snapshot_sha256'],create_candidate=True,_test_candidate_hook=mutate)
   self.assertTrue(made);self.assertFalse(made[0].parent.exists())
  def test_candidate_rejects_valid_database_with_changed_bytes(self):
+  self.resolve_fixture_unknown()
   assignments=[{'userId':1,'branchId':1}]; appointments=[{'appointmentId':1,'branchId':1}]
   base=rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments); made=[]
   def alter(path):
@@ -137,6 +149,7 @@ class CombinedTest(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'Unsafe snapshot'):fingerprint(self.path)
 
  def test_candidate_write_is_detected_and_disposable_backup_restores(self):
+  self.resolve_fixture_unknown()
   assignments=[{'userId':1,'branchId':1}]; appointments=[{'appointmentId':1,'branchId':1}]
   original=self.path.read_bytes()
   base=rehearse_assignment(self.path,assignments,lambda k,n:self.data,appointments)
