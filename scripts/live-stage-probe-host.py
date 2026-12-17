@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Host-side, single-use bridge. Never retry an interrupted journal automatically."""
-import json, os, re, secrets, signal, stat, subprocess, sys
+import argparse, json, os, posixpath, re, secrets, signal, stat, subprocess, sys
 ROOT='/home/cruiz/fua-lms/backups'
 CONTAINER='fua-lms-fua-lms-api-1'
 PINNED={'/app/src/operator-probe/live.ts':'90afa7e072b0a1f66244057d94d8ab3d2c790a7e26950981dc4bd59cb0113f8d','/app/src/operator-probe/run.ts':'36f914ac6ce2521a1c505d85077674a27007be380c9a25597d9110021be7c543'}
@@ -8,16 +8,31 @@ PINNED={'/app/src/operator-probe/live.ts':'90afa7e072b0a1f66244057d94d8ab3d2c790
 def cmd(args,timeout=10):
     return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,check=True,timeout=timeout).stdout.strip()
 
-def verify_container():
+EXPECTED_IMAGE='sha256:a7832651fa1801f2dd2e1840ca046029d30dbec667ac974a15a0ee3b86e93213'
+
+def verify_container(expected_id):
+    if not re.fullmatch(r'[0-9a-f]{64}',expected_id):raise ValueError('Expected full container ID required')
     container=cmd(['docker','inspect','--format={{.Id}}',CONTAINER])
-    if not re.fullmatch(r'[0-9a-f]{64}',container):raise ValueError('Invalid container identity')
-    check='id -u; id -un; stat -c "%u %a" /app/src/operator-probe/live.ts /app/src/operator-probe/run.ts; sha256sum /app/src/operator-probe/live.ts /app/src/operator-probe/run.ts'
+    if container!=expected_id:raise ValueError('Container identity changed')
+    def check_state():
+        state=cmd(['docker','inspect','--format={{.Image}} {{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}',container]).split()
+        if state!=[EXPECTED_IMAGE,'true','healthy']:raise ValueError('Unexpected container image or health')
+    check_state()
+    mounts=json.loads(cmd(['docker','inspect','--format={{json .Mounts}}',container]))
+    if not isinstance(mounts,list):raise ValueError('Cannot verify mounts')
+    for mount in mounts:
+        destination=mount.get('Destination') if isinstance(mount,dict) else None
+        if not isinstance(destination,str) or not destination.startswith('/') or posixpath.normpath(destination)!=destination:raise ValueError('Invalid mount destination')
+        if destination=='/' or destination=='/app' or destination.startswith('/app/'):
+            raise ValueError('Application source is mounted')
+    check='for p in /app /app/src /app/src/operator-probe /app/src/operator-probe/live.ts /app/src/operator-probe/run.ts; do [ ! -L "$p" ] || exit 1; done; id -u; id -un; stat -c "%u %a" /app/src/operator-probe/live.ts /app/src/operator-probe/run.ts; sha256sum /app/src/operator-probe/live.ts /app/src/operator-probe/run.ts'
     lines=cmd(['docker','exec',container,'sh','-c',check]).splitlines()
     if len(lines)!=6 or not lines[0].isdigit() or int(lines[0])==0 or lines[1]!='bun':raise ValueError('Source check failed')
     for line in lines[2:4]:
         owner,mode=line.split()
         if owner!=lines[0] or int(mode,8)&0o022:raise ValueError('Unsafe source ownership')
     if dict(line.split(maxsplit=1)[::-1] for line in lines[4:])!=PINNED:raise ValueError('Source checksum mismatch')
+    check_state()
     return container
 
 def stop_exact(container,pid,nonce):
@@ -27,10 +42,10 @@ def stop_exact(container,pid,nonce):
     try:return cmd(['docker','exec',container,'sh','-c',script,'_',str(pid),nonce],timeout=10)=='stopped'
     except Exception:return False
 
-def main():
+def main(expected_id):
     email=input('Account email for the owner of the known order: ').strip().lower()
     if not re.fullmatch(r'[^\s@]+@[^\s@]+',email) or len(email)>254:raise ValueError('Invalid identity')
-    container=verify_container();root=os.path.realpath(ROOT)
+    container=verify_container(expected_id);root=os.path.realpath(ROOT)
     if root!=ROOT or not os.path.isdir(root) or os.stat(root).st_uid!=os.geteuid():raise ValueError('Invalid journal parent')
     journal_root=os.path.join(root,'stage-probe-journals')
     try:os.mkdir(journal_root,0o700)
@@ -86,6 +101,9 @@ def main():
         if child.stdout and not child.stdout.closed:child.stdout.close()
         os.close(fd);os.close(directory)
 if __name__=='__main__':
-    try:main()
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--container-id',required=True)
+    args=parser.parse_args()
+    try:main(args.container_id)
     except Exception:
         print('Probe stopped. Preserve the journal and reconcile manually; do not retry automatically.',file=sys.stderr);sys.exit(1)
