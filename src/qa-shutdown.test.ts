@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -28,4 +28,25 @@ describe('fixture signal shutdown',()=>{
    expect(readFileSync(result,'utf8')).toBe('done');
   } finally {rmSync(dir,{recursive:true,force:true})}
  },10000);
+ it('handles SIGTERM as soon as the actual fixture advertises readiness',async()=>{
+  const port=String(20000+Math.floor(Math.random()*30000));
+  const child=spawn('bun',['--no-env-file','run','src/branch-workspace-qa.ts','--local-fixture'],{cwd:process.cwd(),env:{...process.env,BRANCH_QA_PORT:port},stdio:['ignore','pipe','pipe']});
+  let output='',stderr='',directory='';
+  child.stderr.setEncoding('utf8');child.stderr.on('data',chunk=>stderr+=chunk);
+  const exited=new Promise<{code:number|null;signal:string|null}>(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));
+  try {
+   await new Promise<void>((resolve,reject)=>{
+    child.on('error',reject);
+    child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>{
+     output+=chunk;
+     directory=output.match(/QA fixture directory: ([^\r\n]+)/)?.[1] ?? directory;
+     if(output.includes(`Isolated branch fixture listening on 127.0.0.1:${port}`)){child.kill('SIGTERM');resolve()}
+    });
+    void exited.then(({code})=>reject(Error(`Fixture exited before readiness (${code}): ${stderr}`)));
+   });
+   expect(await exited).toEqual({code:0,signal:null});
+   expect(directory).toBeTruthy();
+   expect(existsSync(directory)).toBe(false);
+  } finally {if(child.exitCode===null && child.signalCode===null)child.kill('SIGKILL')}
+ },20000);
 });

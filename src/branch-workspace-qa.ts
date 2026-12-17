@@ -126,14 +126,14 @@ try {
   fixture.route("/", app);
   fixture.route("/", branchOperations);
   const server = serve({ fetch: fixture.fetch, hostname: "127.0.0.1", port: requestedPort });
-  console.log(`Isolated branch fixture listening on 127.0.0.1:${requestedPort}`);
-  if (r2) console.log(`QA journal directory: ${directory}`);
   installQaShutdown({
     stop:()=>{stopping=true},
     close:()=>new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve())),
     cleanup:async()=>{db.$client.close();const clean=r2 ? await r2.cleanup() : true;if(clean)rmSync(directory,{recursive:true,force:true});return clean},
     retained:()=>console.error(`Unconfirmed QA evidence retained: ${directory}`),
   });
+  console.log(`QA fixture directory: ${directory}`);
+  console.log(`Isolated branch fixture listening on 127.0.0.1:${requestedPort}`);
 } catch (error) {
   if (!r2Mode) rmSync(directory, { recursive: true, force: true });
   else console.error(`QA evidence retained: ${directory}`);
