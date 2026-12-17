@@ -43,6 +43,13 @@ it("previews without changes and maps only a new disposable copy with reconcilia
     await client.execute("INSERT INTO images(order_id,url,public_id) VALUES (1,'https://example.invalid/image','fixture')");
     expect(run().stderr).toContain("Public historical media requires verified private migration");
     await expect(client.execute("UPDATE orders SET branch_id=1 WHERE id=1")).rejects.toThrow();
+    // A registry row or an object digest alone does not attest that the actual
+    // object is present or the historical public copy has been retired.
+    await client.execute("INSERT INTO private_media(id,image_id,object_key,content_type,size_bytes,sha256) SELECT 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',id,'migration-staging/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','image/png',10,'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' FROM images WHERE order_id=1");
+    await client.execute("UPDATE images SET url='/private-media/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',public_id='private:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' WHERE order_id=1");
+    expect(run().stderr).toContain("Public historical media requires verified private migration");
+    await expect(client.execute("UPDATE orders SET branch_id=1 WHERE id=1")).rejects.toThrow('public media requires private migration');
+    await client.execute("DELETE FROM private_media WHERE id='eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'");
     await client.execute("DELETE FROM images");
     await client.execute("INSERT INTO tracked_units(id,laundry_item_id,kind,covered_quantity,created_at) VALUES (1,1,'garment',1,1)");
     await client.execute("INSERT INTO unit_labels(id,tracked_unit_id,code,reason,issued_at) VALUES (1,1,'FIXTURE-LABEL','initial',1)");
