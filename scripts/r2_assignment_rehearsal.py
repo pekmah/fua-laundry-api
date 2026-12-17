@@ -3,6 +3,9 @@ import hashlib
 import json
 import re
 import sqlite3
+import os
+import tempfile
+import shutil
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
@@ -10,16 +13,19 @@ from r2_assignment_evidence import verify
 from r2_assignment_relationships import check as check_relationships
 
 
-def rehearse_assignment(snapshot, assignments, read_object, appointments=None):
+def rehearse_assignment(snapshot, assignments, read_object, appointments=None, expected_plan_sha256=None, expected_snapshot_sha256=None, create_candidate=False, _test_candidate_hook=None):
     evidence=verify(snapshot,read_object)
     if not isinstance(assignments,list) or not assignments or any(not isinstance(x,dict) or set(x)!={'userId','branchId'} or type(x['userId']) is not int or x['userId']<1 or type(x['branchId']) is not int or x['branchId']<1 for x in assignments) or len({x['userId'] for x in assignments})!=len(assignments):
         raise ValueError('Explicit unique owner assignments required')
     path=Path(snapshot).resolve(strict=True)
     before=hashlib.sha256(path.read_bytes()).hexdigest()
     if before!=evidence['snapshot_sha256']: raise ValueError('Snapshot changed')
+    if create_candidate and (expected_snapshot_sha256 != before or expected_plan_sha256 is None): raise ValueError('Pinned snapshot and plan required')
     plan={x['userId']:x['branchId'] for x in assignments}
     appointments=[] if appointments is None else appointments
     if not isinstance(appointments,list) or any(not isinstance(x,dict) or set(x)!={'appointmentId','branchId'} or type(x['appointmentId']) is not int or x['appointmentId']<1 or type(x['branchId']) is not int or x['branchId']<1 for x in appointments) or len({x['appointmentId'] for x in appointments})!=len(appointments): raise ValueError('Invalid appointment plan')
+    plan_hash=hashlib.sha256(json.dumps({'assignments':sorted(assignments,key=lambda x:x['userId']),'appointments':sorted(appointments,key=lambda x:x['appointmentId'])},sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    if expected_plan_sha256 is not None and (not isinstance(expected_plan_sha256,str) or not re.fullmatch(r'[a-f0-9]{64}',expected_plan_sha256) or expected_plan_sha256!=plan_hash): raise ValueError('Assignment plan changed')
     source=sqlite3.connect('file:'+quote(str(path),safe='/')+'?mode=ro&immutable=1',uri=True)
     work=sqlite3.connect(':memory:')
     try:
@@ -99,6 +105,7 @@ def rehearse_assignment(snapshot, assignments, read_object, appointments=None):
         settings_names=[x[1] for x in work.execute('PRAGMA table_info(customer_tracking_settings)')]
         target_ids={x[0] for x in target}
         quarantine_ids={oid for oid,_ in prepared['orders']}
+        candidate_bytes=None
         work.execute('SAVEPOINT rehearsal')
         try:
             # Only the in-memory copy is modified; the actual 0024 BEFORE
@@ -136,11 +143,35 @@ def rehearse_assignment(snapshot, assignments, read_object, appointments=None):
             actual_tables=table_state()
             if any(actual_tables[name][1]!=[tuple(row) for row in expected_tables[name][1]] for name in tables):raise ValueError('A resource or historical row changed unexpectedly')
             if work.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Foreign keys failed')
+            if create_candidate:
+                work.execute(triggers['orders_assignment_quarantine_before'][0])
+                if work.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()!=schema: raise ValueError('Candidate schema differs')
+                candidate_bytes=work.serialize()
         finally:
             work.execute('ROLLBACK TO rehearsal');work.execute('RELEASE rehearsal')
         if work.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()!=schema or any(work.execute("SELECT sql FROM sqlite_master WHERE name=?",(name,)).fetchone()!=actual for name,actual in triggers.items()) or table_state()!=before_tables:
             raise ValueError('Rehearsal rollback failed')
         if hashlib.sha256(path.read_bytes()).hexdigest()!=before or any(Path(str(path)+s).exists() for s in ('-wal','-journal')): raise ValueError('Snapshot changed during rehearsal')
-        return {'scope':'partial_seven_resource_mapping','backfill_policy_parity_verified':False,'snapshot_sha256':before,'plan_sha256':hashlib.sha256(json.dumps({'assignments':sorted(assignments,key=lambda x:x['userId']),'appointments':sorted(appointments,key=lambda x:x['appointmentId'])},sort_keys=True,separators=(',',':')).encode()).hexdigest(),'digests_advisory_only':True,'orders_rehearsed':len(target),'resource_counts':{name:len(rows) for name,rows in prepared.items()},'appointments_rehearsed':len(appointments),'images_matched_supplied_reader':evidence['images_matched_supplied_reader'],'reader_independently_verified':False,'memory_rollback_verified':True,'deployment_authorized':False,'candidate_created':False}
+        result={'scope':'partial_seven_resource_mapping','backfill_policy_parity_verified':False,'snapshot_sha256':before,'plan_sha256':plan_hash,'digests_advisory_only':True,'orders_rehearsed':len(target),'resource_counts':{name:len(rows) for name,rows in prepared.items()},'appointments_rehearsed':len(appointments),'images_matched_supplied_reader':evidence['images_matched_supplied_reader'],'reader_independently_verified':False,'memory_rollback_verified':True,'deployment_authorized':False,'candidate_created':False}
+        if candidate_bytes is not None:
+            directory=Path(tempfile.mkdtemp(prefix='laundrio-assignment-candidate-'))
+            try:
+                candidate=directory/'candidate.db'
+                fd=os.open(candidate,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                with os.fdopen(fd,'wb') as out: out.write(candidate_bytes)
+                if _test_candidate_hook is not None: _test_candidate_hook(candidate)
+                with closing(sqlite3.connect('file:'+quote(str(candidate),safe='/')+'?mode=ro',uri=True)) as check:
+                    if check.execute('PRAGMA integrity_check').fetchone()!=('ok',) or check.execute('PRAGMA foreign_key_check').fetchone() or check.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name").fetchall()!=schema: raise ValueError('Candidate validation failed')
+                    for name in tables:
+                        quoted='"'+name.replace('"','""')+'"'
+                        if check.execute('SELECT * FROM '+quoted+' ORDER BY rowid').fetchall()!=[tuple(row) for row in expected_tables[name][1]]: raise ValueError('Candidate rows differ')
+                if hashlib.sha256(path.read_bytes()).hexdigest()!=before or any(Path(str(path)+s).exists() for s in ('-wal','-journal')): raise ValueError('Snapshot changed during candidate creation')
+                disk_hash=hashlib.sha256(candidate.read_bytes()).hexdigest()
+                if disk_hash!=hashlib.sha256(candidate_bytes).hexdigest(): raise ValueError('Candidate bytes changed')
+                result.update(candidate_created=True,candidate_path=str(candidate),candidate_sha256=disk_hash)
+            except BaseException:
+                shutil.rmtree(directory)
+                raise
+        return result
     finally:
         source.close();work.close()

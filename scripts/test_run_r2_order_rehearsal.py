@@ -8,6 +8,21 @@ import run_r2_order_rehearsal as runner
 
 
 class RunnerTest(unittest.TestCase):
+ def test_candidate_requires_and_passes_pins(self):
+  with tempfile.TemporaryDirectory() as root:
+   root=Path(root).resolve();env=root/'env';env.write_text('R2_ACCOUNT_ID=a\nR2_BUCKET=b\nR2_ACCESS_KEY_ID=c\nR2_SECRET_ACCESS_KEY=d\n');env.chmod(0o600)
+   plan=root/'plan';plan.write_text('{"assignments":[]}')
+   with self.assertRaisesRegex(ValueError,'requires snapshot'):
+    runner.run('fixture',plan,env,candidate=True)
+   def rehearsal(snapshot,assignments,reader,appointments,**kwargs):
+    self.assertEqual(kwargs,{'expected_plan_sha256':'b'*64,'expected_snapshot_sha256':'a'*64,'create_candidate':True})
+    self.assertEqual(reader('fixture-key',3),b'abc')
+    return {'images_matched_supplied_reader':1,'candidate_created':True,'deployment_authorized':False}
+   def process(args,**kwargs):
+    Path(args[3]).write_bytes(b'abc');return type('Result',(),{'returncode':0})()
+   with patch.object(runner,'rehearse_assignment',side_effect=rehearsal),patch.object(runner.subprocess,'run',side_effect=process):
+    result=runner.run('fixture',plan,env,candidate=True,expected_snapshot_sha256='a'*64,expected_plan_sha256='b'*64)
+   self.assertTrue(result['candidate_created']);self.assertFalse(result['production_authorized'])
  def test_uses_supplied_readonly_reader_and_non_authorizing_output(self):
   with tempfile.TemporaryDirectory() as root:
    root=Path(root).resolve();env=root/'env';env.write_text('R2_ACCOUNT_ID=a\nR2_BUCKET=b\nR2_ACCESS_KEY_ID=c\nR2_SECRET_ACCESS_KEY=d\n');env.chmod(0o600)

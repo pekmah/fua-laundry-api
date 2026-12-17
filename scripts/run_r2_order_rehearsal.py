@@ -1,8 +1,9 @@
 """Read-only R2-backed order-only rehearsal on a private disposable snapshot.
 
-No live database, Cloudinary, sender, or R2 write is touched. This does not
-create a candidate or authorize release; branch resources beyond orders are
-not mapped. Environment is read from an explicit protected local file.
+No live database, Cloudinary, sender, or R2 write is touched. Optional pinned
+candidate mode creates a private disposable database, never authorizes release;
+branch resources beyond orders are not mapped. Environment is read from an
+explicit protected local file.
 """
 import argparse
 import fcntl
@@ -11,11 +12,15 @@ import os
 import stat
 import subprocess
 import tempfile
+import shutil
+import re
 from pathlib import Path
 from r2_assignment_rehearsal import rehearse_assignment
 
 ROOT=Path(__file__).resolve().parents[1]
-def run(snapshot,plan_path,env_path):
+def run(snapshot,plan_path,env_path,*,candidate=False,expected_snapshot_sha256=None,expected_plan_sha256=None):
+    if candidate and any(not isinstance(v,str) or not re.fullmatch(r'[0-9a-f]{64}',v) for v in (expected_snapshot_sha256,expected_plan_sha256)):
+        raise ValueError('Candidate requires snapshot and plan SHA-256 pins')
     requested=Path(os.path.abspath(env_path));env_file=requested.resolve(strict=True)
     if requested!=env_file:raise ValueError('Symlinked R2 configuration is not accepted')
     info=env_file.stat()
@@ -47,14 +52,20 @@ def run(snapshot,plan_path,env_path):
             if result.returncode!=0 or not target.is_file():raise ValueError('Private R2 read unavailable')
             try:return target.read_bytes()
             finally:target.unlink(missing_ok=True)
-        result=rehearse_assignment(snapshot,plan['assignments'],read_object,plan.get('appointments'))
-        if type(result.get('images_matched_supplied_reader')) is not int or result['images_matched_supplied_reader']<1:raise ValueError('No R2 images were checked')
+        if candidate:
+            result=rehearse_assignment(snapshot,plan['assignments'],read_object,plan.get('appointments'),expected_plan_sha256=expected_plan_sha256,expected_snapshot_sha256=expected_snapshot_sha256,create_candidate=True)
+        else:
+            result=rehearse_assignment(snapshot,plan['assignments'],read_object,plan.get('appointments'))
+        if type(result.get('images_matched_supplied_reader')) is not int or result['images_matched_supplied_reader']<1:
+            if result.get('candidate_created'): shutil.rmtree(Path(result['candidate_path']).parent)
+            raise ValueError('No R2 images were checked')
     return {**result,'reader':'r2_get_read_only','real_r2_checked':True,'production_authorized':False,'cloudinary_used':False}
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('snapshot');parser.add_argument('plan');parser.add_argument('env_file')
+    parser.add_argument('--candidate',action='store_true');parser.add_argument('--snapshot-sha256');parser.add_argument('--plan-sha256')
     args=parser.parse_args()
-    try:print(json.dumps(run(args.snapshot,args.plan,args.env_file)))
+    try:print(json.dumps(run(args.snapshot,args.plan,args.env_file,candidate=args.candidate,expected_snapshot_sha256=args.snapshot_sha256,expected_plan_sha256=args.plan_sha256)))
     except Exception:parser.exit(1,'R2 order rehearsal refused; no migration was performed.\n')
