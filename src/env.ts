@@ -20,6 +20,7 @@ const EnvSchema = z.object({
   SIGNUP_KEY: z.string().min(32).optional(),
   FUA_PANEL_RATE_LIMIT_SECRET: z.string().min(32).optional(),
   DATABASE_AUTH_TOKEN: z.string().optional(),
+  CUTOVER_MAINTENANCE_MODE: z.enum(["true", "false"]).default("false"),
   PRIVATE_MEDIA_ENABLED: z.enum(["true", "false"]).default("false"),
   PRIVATE_IMAGE_DELIVERY_ENABLED: z.enum(["true", "false"]).default("false"),
   R2_ACCOUNT_ID: z.string().regex(/^[a-f0-9]{32}$/).optional(),

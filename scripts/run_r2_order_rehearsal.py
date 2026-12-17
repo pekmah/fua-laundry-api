@@ -1,8 +1,9 @@
-"""Read-only R2-backed order-only rehearsal on a private disposable snapshot.
+"""Read-only R2-backed assignment rehearsal on a private disposable snapshot.
 
 No live database, Cloudinary, sender, or R2 write is touched. Optional pinned
 candidate mode creates a private disposable database, never authorizes release;
-branch resources beyond orders are not mapped. Environment is read from an
+seven resource types and appointments are mapped in the candidate. Backfill policy
+parity is not established. Environment is read from an
 explicit protected local file.
 """
 import argparse

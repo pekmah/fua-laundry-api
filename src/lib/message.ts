@@ -3,6 +3,7 @@ import db from "@/db";
 import { message } from "@/db/schema/order";
 import env from "@/env";
 import { messagePermitted } from "@/lib/message-preferences";
+import { cutoverMaintenanceEnabled } from "@/lib/cutover-maintenance";
 
 export type NotificationPayload = { kind: "text"; text: string } | { kind: "image"; url: string; caption: string };
 
@@ -10,6 +11,7 @@ export type NotificationPayload = { kind: "text"; text: string } | { kind: "imag
  * the send, not that the recipient received it. Ambiguous failures are never
  * retried automatically because they may already have reached WhatsApp. */
 export async function dispatchPendingMessage() {
+  if (cutoverMaintenanceEnabled) return false;
   if (!env.OPENWA_BASE_URL || !env.OPENWA_SESSION_ID || !env.OPENWA_API_KEY) return false;
   const privateEnabled = env.PRIVATE_IMAGE_DELIVERY_ENABLED === "true" && env.PRIVATE_MEDIA_ENABLED === "true";
   const candidate = await db.query.message.findFirst({ where: privateEnabled ? eq(message.status, "pending") : and(eq(message.status, "pending"), ne(message.templateName, "private_image")), orderBy: (fields, { asc }) => asc(fields.id) });
@@ -64,7 +66,7 @@ export async function dispatchPendingMessage() {
 }
 
 export function startNotificationWorker() {
-  if (!env.OPENWA_BASE_URL) return;
+  if (cutoverMaintenanceEnabled || !env.OPENWA_BASE_URL) return;
   const tick = async () => {
     try { await dispatchPendingMessage(); }
     catch (error) { console.error("OpenWA outbox processing failed"); }

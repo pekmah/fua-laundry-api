@@ -9,6 +9,7 @@ import { customerMilestones } from '@/routes/customer-tracking/customer-events';
 import { validatePhoneNumber } from '@/lib/utils';
 import { branchForecastFingerprint } from './branch-forecast';
 import { snapshot } from '@/routes/scheduling/scheduling.index';
+import { cutoverMaintenanceEnabled } from '@/lib/cutover-maintenance';
 
 export type BranchSender = { send:(message:{id:number;recipient:string;text:string})=>Promise<'accepted'|'failed'|'unknown'> };
 export async function markStaleBranchNotifications(tx:any,branchId:number,orderId:number,now=new Date()) {
@@ -18,11 +19,12 @@ export async function markStaleBranchNotifications(tx:any,branchId:number,orderI
 // synthetic fixture never constructs it; accepted means provider acceptance,
 // not customer delivery, and ambiguous outcomes are never replayed.
 export function createBranchOpenWASender(config:{baseURL:string;sessionId:string;apiKey:string}):BranchSender {
- return {send:async m=>{try{const response=await fetch(`${config.baseURL.replace(/\/$/,'')}/api/sessions/${encodeURIComponent(config.sessionId)}/messages/send-text`,{method:'POST',headers:{'Content-Type':'application/json','X-API-Key':config.apiKey,'Idempotency-Key':`laundrio-branch-message-${m.id}`},body:JSON.stringify({chatId:`${m.recipient}@c.us`,text:m.text}),signal:AbortSignal.timeout(20000)});if(response.ok)return 'accepted';return [400,401,403,404,413,422].includes(response.status)?'failed':'unknown';}catch{return 'unknown'}}};
+ return {send:async m=>{if(cutoverMaintenanceEnabled)return 'unknown';try{const response=await fetch(`${config.baseURL.replace(/\/$/,'')}/api/sessions/${encodeURIComponent(config.sessionId)}/messages/send-text`,{method:'POST',headers:{'Content-Type':'application/json','X-API-Key':config.apiKey,'Idempotency-Key':`laundrio-branch-message-${m.id}`},body:JSON.stringify({chatId:`${m.recipient}@c.us`,text:m.text}),signal:AbortSignal.timeout(20000)});if(response.ok)return 'accepted';return [400,401,403,404,413,422].includes(response.status)?'failed':'unknown';}catch{return 'unknown'}}};
 }
 // Claim only a pending entry with live consent, branch/order, destination and
 // visibility. Opt-out cannot recall an already claimed provider request.
 export async function dispatchBranchNotification(id:number,sender:BranchSender) {
+ if(cutoverMaintenanceEnabled)return {state:'not_sent' as const};
  const claimed=await db.transaction(async tx=>{
   const [row]=await tx.select({notice:branchCustomerNotifications,settings:branchCustomerSettings,phone:order.customerPhone,orderNumber:order.orderNumber,orderStatus:order.status,kind:customerUpdates.kind,estimateAt:customerUpdates.estimateAt,stage:log.stage}).from(branchCustomerNotifications).innerJoin(branchCustomerSettings,and(eq(branchCustomerSettings.orderId,branchCustomerNotifications.orderId),eq(branchCustomerSettings.branchId,branchCustomerNotifications.branchId))).innerJoin(order,and(eq(order.id,branchCustomerNotifications.orderId),eq(order.branchId,branchCustomerNotifications.branchId))).innerJoin(branches,eq(branches.id,order.branchId)).innerJoin(organisations,eq(organisations.id,branches.organisationId)).innerJoin(customerUpdates,and(eq(customerUpdates.id,branchCustomerNotifications.updateId),eq(customerUpdates.orderId,order.id))).leftJoin(log,and(eq(customerUpdates.sourceLogId,log.id),eq(log.orderId,order.id))).where(and(eq(branchCustomerNotifications.id,id),eq(branchCustomerNotifications.status,'pending'),eq(branches.active,true),eq(organisations.active,true)));
   if(!row){await tx.update(branchCustomerNotifications).set({status:'canceled'}).where(and(eq(branchCustomerNotifications.id,id),eq(branchCustomerNotifications.status,'pending')));return null;}
