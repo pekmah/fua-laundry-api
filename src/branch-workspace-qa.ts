@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, readFileSync, openSync, closeSync, fstatSync, cons
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { installQaShutdown } from "./qa-shutdown";
 
 const r2Mode = process.argv[2] === "--local-r2-fixture";
 if (process.argv[2] !== "--local-fixture" && !r2Mode) throw new Error("This fixture requires --local-fixture and always creates a fresh temporary database.");
@@ -127,9 +128,12 @@ try {
   const server = serve({ fetch: fixture.fetch, hostname: "127.0.0.1", port: requestedPort });
   console.log(`Isolated branch fixture listening on 127.0.0.1:${requestedPort}`);
   if (r2) console.log(`QA journal directory: ${directory}`);
-  const cleanup = () => { if(stopping)return; stopping=true; server.close(async () => { db.$client.close(); const clean = r2 ? await r2.cleanup().catch(() => false) : true; if(clean) rmSync(directory, { recursive: true, force: true }); else console.log(`Unconfirmed QA evidence retained: ${directory}`); process.exit(clean ? 0 : 1); }); };
-  process.once("SIGINT", cleanup);
-  process.once("SIGTERM", cleanup);
+  installQaShutdown({
+    stop:()=>{stopping=true},
+    close:()=>new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve())),
+    cleanup:async()=>{db.$client.close();const clean=r2 ? await r2.cleanup() : true;if(clean)rmSync(directory,{recursive:true,force:true});return clean},
+    retained:()=>console.error(`Unconfirmed QA evidence retained: ${directory}`),
+  });
 } catch (error) {
   if (!r2Mode) rmSync(directory, { recursive: true, force: true });
   else console.error(`QA evidence retained: ${directory}`);
