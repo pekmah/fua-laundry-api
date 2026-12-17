@@ -3,6 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import db from "@/db";
+import { requireCurrentSession } from "@/lib/current-session";
 import { idempotency } from "@/db/schema/order";
 import { branchMemberships, branches, organisations } from "@/db/schema/tenancy";
 import { createRouter } from "@/lib/create-app";
@@ -30,11 +31,14 @@ function keyFor(c: any, operation: string, input: unknown) {
 }
 
 app.get("/organisations", async c => {
-  const result = await db.select({ organisation: organisations, branch: branches, role: branchMemberships.role })
+  const result = await db.transaction(async tx => {
+    await requireCurrentSession(tx, c);
+    return tx.select({ organisation: organisations, branch: branches, role: branchMemberships.role })
     .from(branchMemberships).innerJoin(branches, eq(branchMemberships.branchId, branches.id))
     .innerJoin(organisations, eq(branches.organisationId, organisations.id))
     .where(and(eq(branchMemberships.userId, actor(c)), eq(branchMemberships.active, true), eq(branches.active, true), eq(organisations.active, true)))
     .orderBy(organisations.id, branches.id);
+  });
   return c.json({ businesses: result, branchScopedOperationsAvailable: false, branchOrderPilotAvailable: c.get("branchOrderPilotAvailable") === true });
 });
 
@@ -43,6 +47,7 @@ app.post("/organisations", async c => {
   if (!input.success) return c.json({ message: "Enter a business name and first branch name." }, 422);
   const key = keyFor(c, "create-organisation", input.data);
   const result = await db.transaction(async tx => {
+    await requireCurrentSession(tx, c);
     const [previous] = await tx.select().from(idempotency).where(eq(idempotency.id, key.id));
     if (previous) {
       if (previous.requestHash !== key.requestHash) throw new HTTPException(409, { message: "This request key was used for different business details." });
@@ -67,6 +72,7 @@ app.post("/organisations/:id/branches", async c => {
   if (!orgId.success || !input.success) return c.json({ message: "Enter a valid business and branch name." }, 422);
   const key = keyFor(c, `create-branch:${orgId.data}`, input.data);
   const result = await db.transaction(async tx => {
+    await requireCurrentSession(tx, c);
     const [owner] = await tx.select({ org: organisations.id }).from(branchMemberships).innerJoin(branches, eq(branchMemberships.branchId, branches.id))
       .innerJoin(organisations, eq(branches.organisationId, organisations.id)).where(and(eq(organisations.id, orgId.data), eq(organisations.active, true), eq(branches.active, true), eq(branchMemberships.userId, actor(c)), eq(branchMemberships.active, true), eq(branchMemberships.role, "owner")));
     if (!owner) throw new HTTPException(404, { message: "Business not found." });

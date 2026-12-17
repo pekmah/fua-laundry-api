@@ -2,6 +2,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import db from "@/db";
 import { idempotency, order, orderNumberSchema, payment } from "@/db/schema/order";
+import { requireCurrentSession } from "@/lib/current-session";
 import { createRouter } from "@/lib/create-app";
 import { abandonedRequestHash, idempotencyKeyPattern, scopedOperationId } from "@/lib/idempotency";
 import { branchMemberships, branches, organisations } from "@/db/schema/tenancy";
@@ -24,6 +25,7 @@ app.post("/operations/resolve", async c => {
   const op = input.data.kind === "order" ? "create-order" : input.data.kind === "payment" ? `payment:${input.data.orderNumber}` : input.data.kind === "organisation" ? "create-organisation" : `create-branch:${input.data.organisationId}`;
   const id = scopedOperationId(userId, op, input.data.key);
   const result = await db.transaction(async tx => {
+    await requireCurrentSession(tx, c);
     const existing = await tx.query.idempotency.findFirst({ where: eq(idempotency.id, id) });
     if (!existing) {
       await tx.insert(idempotency).values({ id, requestHash: abandonedRequestHash, resourceId: 0 });
